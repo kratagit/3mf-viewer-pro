@@ -2083,8 +2083,32 @@ class App {
     const dateAdded = project.dateAdded ? new Date(project.dateAdded) : new Date();
     const dateStr = dateAdded.toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
 
+    let trashBadgeHtml = '';
+    let daysLeftText = '';
+    if (this.currentView === 'trash') {
+      const retentionDays = this.settings.trashDays || 90;
+      const expirationDate = new Date(dateAdded.getTime() + retentionDays * 24 * 60 * 60 * 1000);
+      const now = new Date();
+      const diffMs = expirationDate.getTime() - now.getTime();
+      const daysLeft = Math.max(0, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
+      daysLeftText = daysLeft === 1 ? '1 dzień do usunięcia' : `${daysLeft} dni do usunięcia`;
+
+      trashBadgeHtml = `
+        <div class="card-trash-badge" title="${daysLeft} dni do automatycznego usunięcia z kosza">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"></circle>
+            <polyline points="12 6 12 12 16 14"></polyline>
+          </svg>
+          <span>${daysLeftText}</span>
+        </div>
+      `;
+    }
+
     card.innerHTML = `
-      <div class="card-thumbnail">${thumbnailHtml}</div>
+      <div class="card-thumbnail">
+        ${thumbnailHtml}
+        ${trashBadgeHtml}
+      </div>
       <div class="card-info">
         <div class="card-title" title="${project.fileName}">${project.fileName}</div>
         <div class="card-meta">
