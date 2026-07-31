@@ -331,6 +331,20 @@ class StorageManager {
     });
   }
 
+  async saveProjects(projects) {
+    if (!this.db) return;
+    return new Promise((resolve, reject) => {
+      const tx = this.db.transaction([STORE_PROJECTS], 'readwrite');
+      const store = tx.objectStore(STORE_PROJECTS);
+      projects.forEach((p, idx) => {
+        p.order = idx;
+        store.put(p);
+      });
+      tx.oncomplete = () => resolve();
+      tx.onerror = (e) => reject(e.target.error);
+    });
+  }
+
   async getAllProjects() {
     return new Promise((resolve, reject) => {
       const store = this.db.transaction(STORE_PROJECTS).objectStore(STORE_PROJECTS);
@@ -1796,26 +1810,44 @@ class App {
       });
     }
 
-    // Drag & drop
+    // Drag & drop (external files vs internal cards)
     let dragCounter = 0;
     const overlay = document.getElementById('drop-overlay');
 
+    const isExternalFileDrag = (e) => {
+      if (this.isDraggingCard) return false;
+      const types = e.dataTransfer ? Array.from(e.dataTransfer.types || []) : [];
+      if (types.includes('application/x-3mf-card')) return false;
+      return types.includes('Files');
+    };
+
     document.body.addEventListener('dragenter', (e) => {
+      if (!isExternalFileDrag(e)) return;
       e.preventDefault();
       dragCounter++;
       overlay.classList.remove('hidden');
     });
+
     document.body.addEventListener('dragleave', (e) => {
+      if (!isExternalFileDrag(e)) return;
       e.preventDefault();
       dragCounter--;
       if (dragCounter <= 0) { dragCounter = 0; overlay.classList.add('hidden'); }
     });
-    document.body.addEventListener('dragover', (e) => e.preventDefault());
+
+    document.body.addEventListener('dragover', (e) => {
+      if (!isExternalFileDrag(e)) return;
+      e.preventDefault();
+    });
+
     document.body.addEventListener('drop', (e) => {
+      if (!isExternalFileDrag(e)) return;
       e.preventDefault();
       dragCounter = 0;
       overlay.classList.add('hidden');
-      this._handleFiles(e.dataTransfer.files);
+      if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+        this._handleFiles(e.dataTransfer.files);
+      }
     });
 
     // Logo click → back to grid
@@ -1957,6 +1989,22 @@ class App {
     Toast.show('Project deleted', 'success');
   }
 
+  _reorderProjects(draggedId, targetId) {
+    const fromIdx = this.projects.findIndex(p => p.id === draggedId);
+    const toIdx = this.projects.findIndex(p => p.id === targetId);
+
+    if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return;
+
+    const [moved] = this.projects.splice(fromIdx, 1);
+    this.projects.splice(toIdx, 0, moved);
+
+    const orderIds = this.projects.map(p => p.id);
+    localStorage.setItem('3mf_projects_order', JSON.stringify(orderIds));
+    this.storage.saveProjects(this.projects);
+
+    this._renderGrid();
+  }
+
   _renderGrid() {
     const grid = document.getElementById('projects-grid');
     const empty = document.getElementById('empty-state');
@@ -1980,9 +2028,29 @@ class App {
     grid.classList.remove('hidden');
     grid.innerHTML = '';
 
-    const sorted = [...listToRender].sort(
-      (a, b) => new Date(b.dateAdded || 0) - new Date(a.dateAdded || 0)
-    );
+    let sorted = [...listToRender];
+    if (this.currentView === 'trash') {
+      sorted.sort((a, b) => new Date(b.dateAdded || 0) - new Date(a.dateAdded || 0));
+    } else {
+      const savedOrderStr = localStorage.getItem('3mf_projects_order');
+      if (savedOrderStr) {
+        try {
+          const savedOrder = JSON.parse(savedOrderStr);
+          sorted.sort((a, b) => {
+            const idxA = savedOrder.indexOf(a.id);
+            const idxB = savedOrder.indexOf(b.id);
+            if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+            if (idxA !== -1) return -1;
+            if (idxB !== -1) return 1;
+            return (a.order ?? 0) - (b.order ?? 0);
+          });
+        } catch (e) {
+          sorted.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+        }
+      } else {
+        sorted.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+      }
+    }
 
     for (const item of sorted) {
       grid.appendChild(this._createCard(item));
@@ -2060,7 +2128,7 @@ class App {
 
     // Events
     if (this.currentView === 'library') {
-      card.addEventListener('click', () => this._openProject(project.id));
+      this._makeCardInteractive(card, project);
       card.querySelector('.card-download').addEventListener('click', (e) => {
         e.stopPropagation();
         const a = document.createElement('a');
@@ -2108,6 +2176,8 @@ class App {
               }
               Toast.show('Project permanently deleted', 'success');
               await this._loadTrash();
+            } else {
+              Toast.show('Failed to delete project', 'error');
             }
           } catch(err) { console.error(err); }
         }
@@ -2115,6 +2185,118 @@ class App {
     }
 
     return card;
+  }
+
+  _makeCardInteractive(card, project) {
+    card.draggable = true;
+    let isDraggingThis = false;
+
+    card.addEventListener('dragstart', (e) => {
+      if (e.target.closest('.card-action')) {
+        e.preventDefault();
+        return;
+      }
+      this.isDraggingCard = true;
+      isDraggingThis = true;
+      card.classList.add('dragging');
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', project.id);
+      e.dataTransfer.setData('application/x-3mf-card', project.id);
+    });
+
+    card.addEventListener('dragover', (e) => {
+      if (!this.isDraggingCard && !e.dataTransfer.types.includes('application/x-3mf-card')) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+
+      const now = Date.now();
+      if (now - (this._lastSwapTime || 0) < 160) return;
+
+      const grid = document.getElementById('projects-grid');
+      const draggingCard = grid ? grid.querySelector('.project-card.dragging') : null;
+      if (!draggingCard || draggingCard === card) return;
+
+      const rect = card.getBoundingClientRect();
+      const relativeX = e.clientX - rect.left;
+      const relativeY = e.clientY - rect.top;
+      const isNext = (relativeX > rect.width * 0.5) || (relativeY > rect.height * 0.5 && Math.abs(relativeX - rect.width * 0.5) < rect.width * 0.25);
+
+      const targetSibling = isNext ? card.nextSibling : card;
+      if (draggingCard.nextSibling === targetSibling || draggingCard === targetSibling) return;
+
+      // 1. Record positions before DOM swap
+      const allCards = Array.from(grid.children).filter(c => c.classList.contains('project-card'));
+      const firstPositions = new Map();
+      allCards.forEach(c => firstPositions.set(c, c.getBoundingClientRect()));
+
+      // 2. Perform DOM swap and set debounce timestamp
+      grid.insertBefore(draggingCard, targetSibling);
+      this._lastSwapTime = now;
+
+      // 3. FLIP smooth transition for siblings moving out of the way
+      allCards.forEach(c => {
+        if (c === draggingCard) return;
+        const first = firstPositions.get(c);
+        const last = c.getBoundingClientRect();
+        if (!first || !last) return;
+
+        const deltaX = first.left - last.left;
+        const deltaY = first.top - last.top;
+
+        if (deltaX !== 0 || deltaY !== 0) {
+          c.style.transition = 'none';
+          c.style.transform = `translate3d(${deltaX}px, ${deltaY}px, 0)`;
+          void c.offsetWidth;
+          c.style.transition = 'transform 0.25s cubic-bezier(0.2, 0, 0, 1)';
+          c.style.transform = '';
+        }
+      });
+    });
+
+    card.addEventListener('drop', (e) => {
+      if (!this.isDraggingCard && !e.dataTransfer.types.includes('application/x-3mf-card')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this._saveGridOrderFromDOM();
+    });
+
+    card.addEventListener('dragend', () => {
+      card.classList.remove('dragging');
+      document.querySelectorAll('.project-card.drag-over').forEach(el => el.classList.remove('drag-over'));
+      this.isDraggingCard = false;
+      setTimeout(() => { isDraggingThis = false; }, 50);
+      this._saveGridOrderFromDOM();
+    });
+
+    card.addEventListener('click', (e) => {
+      if (isDraggingThis || this.isDraggingCard) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      this._openProject(project.id);
+    });
+  }
+
+  _saveGridOrderFromDOM() {
+    const grid = document.getElementById('projects-grid');
+    if (!grid) return;
+
+    const newDomIds = Array.from(grid.children)
+      .map(child => child.dataset.id)
+      .filter(Boolean);
+
+    this.projects.sort((a, b) => {
+      const idxA = newDomIds.indexOf(a.id);
+      const idxB = newDomIds.indexOf(b.id);
+      if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+      if (idxA !== -1) return -1;
+      if (idxB !== -1) return 1;
+      return 0;
+    });
+
+    localStorage.setItem('3mf_projects_order', JSON.stringify(newDomIds));
+    this.storage.saveProjects(this.projects);
   }
 
   async _loadTrash() {
