@@ -608,7 +608,7 @@ class ModelViewer {
     this._animate();
 
     // Setup Color Picker
-    this.defaultColor = localStorage.getItem('3mf-model-color') || '#00AE42';
+    this.defaultColor = '#00AE42';
     this._initCustomColorPicker();
 
     // Resize handler
@@ -714,7 +714,7 @@ class ModelViewer {
       if (!projectColor.startsWith('#')) projectColor = '#' + projectColor;
       this.defaultColor = projectColor;
     } else {
-      this.defaultColor = localStorage.getItem('3mf-model-color') || '#00AE42';
+      this.defaultColor = '#00AE42';
     }
     this._updateCustomColorSwatch(this.defaultColor);
 
@@ -1101,125 +1101,316 @@ class ModelViewer {
     const btn = document.getElementById('custom-color-btn');
     const popup = document.getElementById('color-palette-popup');
     const pickerContainer = document.getElementById('iro-color-picker');
-    
-    if (!btn || !popup || !pickerContainer) return;
-    
-    // Initialize iro.js color picker
-    // Check if iro is loaded (since it's via CDN)
-    if (typeof iro === 'undefined') {
-      console.warn('iro.js not loaded. Color picker disabled.');
-      return;
-    }
-
-    this.colorPickerWidget = new iro.ColorPicker(pickerContainer, {
-      width: 150,
-      color: this.defaultColor,
-      borderWidth: 1,
-      borderColor: '#444',
-      layout: [
-        { 
-          component: iro.ui.Box,
-          options: {}
-        },
-        { 
-          component: iro.ui.Slider,
-          options: {
-            sliderType: 'hue'
-          }
-        }
-      ]
-    });
-    
-    this._updateCustomColorSwatch(this.defaultColor);
-    
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      popup.classList.toggle('hidden');
-    });
-
-    document.addEventListener('click', (e) => {
-      if (!e.target.closest('.color-picker-wrapper')) {
-        popup.classList.add('hidden');
-      }
-    });
-
     const hexInput = document.getElementById('color-hex-input');
     const rInput = document.getElementById('color-r-input');
     const gInput = document.getElementById('color-g-input');
     const bInput = document.getElementById('color-b-input');
+    const eyeBtn = document.getElementById('eyedropper-btn');
+    const nativePicker = document.getElementById('native-color-picker');
 
-    const updateInputs = (color) => {
-      if (hexInput && document.activeElement !== hexInput) hexInput.value = color.hexString;
-      if (rInput && document.activeElement !== rInput) rInput.value = color.rgb.r;
-      if (gInput && document.activeElement !== gInput) gInput.value = color.rgb.g;
-      if (bInput && document.activeElement !== bInput) bInput.value = color.rgb.b;
+    if (!btn || !popup) return;
+
+    popup.classList.add('hidden');
+    btn.classList.remove('active');
+
+    // Prevent OrbitControls from capturing pointer/wheel events inside popup & button
+    const stopProp = (e) => e.stopPropagation();
+    popup.onpointerdown = stopProp;
+    popup.onmousedown = stopProp;
+    popup.onwheel = stopProp;
+    btn.onpointerdown = stopProp;
+    btn.onmousedown = stopProp;
+
+    this._isProgrammaticColorUpdate = false;
+
+    // Build preset swatches
+    this._initPresetSwatches();
+
+    // Eyedropper API
+    if (eyeBtn && 'EyeDropper' in window) {
+      eyeBtn.style.display = 'inline-flex';
+      eyeBtn.onclick = async (e) => {
+        e.stopPropagation();
+        try {
+          const eyeDropper = new EyeDropper();
+          const result = await eyeDropper.open();
+          if (result && result.sRGBHex) {
+            this.setColor(result.sRGBHex);
+          }
+        } catch (err) {
+          // Eyedropper canceled or unavailable
+        }
+      };
+    } else if (eyeBtn) {
+      eyeBtn.style.display = 'none';
+    }
+
+    // Initial swatch and input values
+    this._updateCustomColorSwatch(this.defaultColor);
+
+    // Toggle button handler
+    // Clean any prior click listeners on the shared btn element from previous ModelViewer instances
+    if (btn._colorBtnListener) {
+      btn.removeEventListener('click', btn._colorBtnListener);
+      btn._colorBtnListener = null;
+    }
+    this._onColorBtnClick = (e) => {
+      e.stopPropagation();
+      const isHidden = popup.classList.contains('hidden');
+      if (isHidden) {
+        // First show the popup so container has valid DOM bounds
+        popup.classList.remove('hidden');
+        btn.classList.add('active');
+
+        // Create iro picker if not yet created (now that container is visible)
+        if (!this.colorPickerWidget && pickerContainer && typeof iro !== 'undefined') {
+          this._createIroPicker(pickerContainer);
+        }
+
+        this._updateCustomColorSwatch(this.defaultColor);
+      } else {
+        popup.classList.add('hidden');
+        btn.classList.remove('active');
+      }
+    };
+    btn._colorBtnListener = this._onColorBtnClick;
+    btn.addEventListener('click', this._onColorBtnClick);
+
+    // Click outside listener
+    if (document._colorDocClickListener) {
+      document.removeEventListener('click', document._colorDocClickListener);
+      document._colorDocClickListener = null;
+    }
+    this._onDocClickColor = (e) => {
+      if (!e.target.closest('.color-picker-wrapper')) {
+        popup.classList.add('hidden');
+        btn.classList.remove('active');
+      }
+    };
+    document._colorDocClickListener = this._onDocClickColor;
+    document.addEventListener('click', this._onDocClickColor);
+
+    // Keyboard listener (Escape to close)
+    if (document._colorKeydownListener) {
+      document.removeEventListener('keydown', document._colorKeydownListener);
+      document._colorKeydownListener = null;
+    }
+    this._onKeydownColor = (e) => {
+      if (e.key === 'Escape' && !popup.classList.contains('hidden')) {
+        popup.classList.add('hidden');
+        btn.classList.remove('active');
+      }
+    };
+    document._colorKeydownListener = this._onKeydownColor;
+    document.addEventListener('keydown', this._onKeydownColor);
+
+    // HEX input handlers (input + change)
+    if (hexInput) {
+      const handleHexInput = (e) => {
+        let val = e.target.value.trim();
+        if (!val.startsWith('#')) val = '#' + val;
+        if (/^#([0-9A-F]{3}){1,2}$/i.test(val)) {
+          this.setColor(val);
+        }
+      };
+      hexInput.oninput = handleHexInput;
+      hexInput.onchange = handleHexInput;
+    }
+
+    // RGB input handlers (input + change)
+    const handleRgbInput = () => {
+      const r = Math.min(255, Math.max(0, parseInt(rInput?.value) || 0));
+      const g = Math.min(255, Math.max(0, parseInt(gInput?.value) || 0));
+      const b = Math.min(255, Math.max(0, parseInt(bInput?.value) || 0));
+      const hex = '#' + ((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1);
+      this.setColor(hex);
     };
 
-    // Listen to color changes
-    this.colorPickerWidget.on('color:change', (color) => {
-      const hex = color.hexString;
-      this.defaultColor = hex;
-      localStorage.setItem('3mf-model-color', hex);
-      this._updateCustomColorSwatch(hex);
-      updateInputs(color);
-      
-      if (this.modelMaterial) {
-        this.modelMaterial.color.set(hex);
-      }
-      if (this.model) {
-        this.model.traverse((child) => {
-          if (child.isMesh && child.material) {
-            if (Array.isArray(child.material)) {
-              child.material.forEach(m => m.color.set(hex));
-            } else {
-              child.material.color.set(hex);
-            }
-          }
-        });
+    [rInput, gInput, bInput].forEach(inp => {
+      if (inp) {
+        inp.oninput = handleRgbInput;
+        inp.onchange = handleRgbInput;
       }
     });
 
-    // Sync input fields to color picker
-    if (hexInput) {
-      hexInput.addEventListener('change', (e) => {
-        let val = e.target.value.trim();
-        if (!val.startsWith('#')) val = '#' + val;
-        try {
-          this.colorPickerWidget.color.hexString = val;
-        } catch (err) {}
-      });
+    // Native color input fallback
+    if (nativePicker) {
+      nativePicker.oninput = (e) => this.setColor(e.target.value);
     }
+  }
 
-    const onRgbChange = () => {
-      try {
-        this.colorPickerWidget.color.rgb = {
-          r: parseInt(rInput.value) || 0,
-          g: parseInt(gInput.value) || 0,
-          b: parseInt(bInput.value) || 0
-        };
-      } catch (err) {}
-    };
+  _createIroPicker(container) {
+    if (!container || typeof iro === 'undefined') return;
+    container.innerHTML = '';
+    try {
+      this.colorPickerWidget = new iro.ColorPicker(container, {
+        width: 150,
+        color: this.defaultColor,
+        borderWidth: 1,
+        borderColor: '#444',
+        layout: [
+          { component: iro.ui.Box, options: {} },
+          { component: iro.ui.Slider, options: { sliderType: 'hue' } }
+        ]
+      });
 
-    if (rInput) rInput.addEventListener('change', onRgbChange);
-    if (gInput) gInput.addEventListener('change', onRgbChange);
-    if (bInput) bInput.addEventListener('change', onRgbChange);
-    
-    // Initial sync
-    if (this.colorPickerWidget.color) {
-      updateInputs(this.colorPickerWidget.color);
+      this.colorPickerWidget.on('color:change', (color) => {
+        if (this._isProgrammaticColorUpdate) return;
+        const hex = color.hexString;
+        this.defaultColor = hex;
+
+        const swatch = document.getElementById('current-color-swatch');
+        if (swatch) swatch.style.background = hex;
+
+        this._updateInputFields(color);
+        this.applyColorToModel(hex);
+      });
+    } catch (err) {
+      console.warn('Failed to initialize iro color picker:', err);
+      this.colorPickerWidget = null;
+    }
+  }
+
+  _initPresetSwatches() {
+    const container = document.getElementById('preset-swatches');
+    if (!container) return;
+    container.innerHTML = '';
+    const presets = [
+      { name: 'White', hex: '#FFFFFF' },
+      { name: 'Black', hex: '#1E1E1E' },
+      { name: 'Slate Blue', hex: '#5A657B' },
+      { name: 'Grey', hex: '#757575' }
+    ];
+
+    presets.forEach(p => {
+      const btn = document.createElement('button');
+      btn.className = 'swatch-btn';
+      btn.title = p.name;
+      btn.style.background = p.hex;
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        this.setColor(p.hex);
+      };
+      container.appendChild(btn);
+    });
+  }
+
+  setColor(hex) {
+    if (!hex) return;
+    if (!hex.startsWith('#')) hex = '#' + hex;
+    this.defaultColor = hex;
+
+    this._updateCustomColorSwatch(hex);
+    this.applyColorToModel(hex);
+  }
+
+  applyColorToModel(hex) {
+    if (!hex) return;
+    if (this.modelMaterial) {
+      this.modelMaterial.color.set(hex);
+    }
+    if (this.model) {
+      this.model.traverse((child) => {
+        if (child.isMesh && child.material) {
+          const updateMat = (m) => {
+            if (!m) return;
+            if (!m.vertexColors) {
+              m.color.set(hex);
+              m.needsUpdate = true;
+            }
+          };
+          if (Array.isArray(child.material)) {
+            child.material.forEach(updateMat);
+          } else {
+            updateMat(child.material);
+          }
+        }
+      });
     }
   }
 
   _updateCustomColorSwatch(color) {
     const swatch = document.getElementById('current-color-swatch');
     if (swatch) swatch.style.background = color;
-    
-    if (this.colorPickerWidget && this.colorPickerWidget.color.hexString.toLowerCase() !== color.toLowerCase()) {
-      this.colorPickerWidget.color.set(color);
+
+    const nativePicker = document.getElementById('native-color-picker');
+    if (nativePicker) nativePicker.value = color;
+
+    if (this.colorPickerWidget && this.colorPickerWidget.color) {
+      const curHex = this.colorPickerWidget.color.hexString;
+      if (curHex.toLowerCase() !== color.toLowerCase()) {
+        this._isProgrammaticColorUpdate = true;
+        try {
+          this.colorPickerWidget.color.set(color);
+        } catch (err) {
+        } finally {
+          this._isProgrammaticColorUpdate = false;
+        }
+      }
+      this._updateInputFields(this.colorPickerWidget.color);
+    } else {
+      this._updateInputFieldsFromHex(color);
     }
   }
 
+  _updateInputFields(color, skipActive = true) {
+    const hexInput = document.getElementById('color-hex-input');
+    const rInput = document.getElementById('color-r-input');
+    const gInput = document.getElementById('color-g-input');
+    const bInput = document.getElementById('color-b-input');
+
+    const hexStr = typeof color === 'string' ? color : (color.hexString || '#00AE42');
+    const rgb = typeof color === 'object' && color.rgb ? color.rgb : this._hexToRgb(hexStr);
+
+    if (hexInput && (!skipActive || document.activeElement !== hexInput)) {
+      hexInput.value = hexStr;
+    }
+    if (rgb) {
+      if (rInput && (!skipActive || document.activeElement !== rInput)) rInput.value = rgb.r;
+      if (gInput && (!skipActive || document.activeElement !== gInput)) gInput.value = rgb.g;
+      if (bInput && (!skipActive || document.activeElement !== bInput)) bInput.value = rgb.b;
+    }
+  }
+
+  _updateInputFieldsFromHex(hex) {
+    this._updateInputFields(hex, false);
+  }
+
+  _hexToRgb(hex) {
+    if (!hex) return { r: 0, g: 0, b: 0 };
+    let c = hex.replace('#', '');
+    if (c.length === 3) c = c.split('').map(x => x + x).join('');
+    const num = parseInt(c, 16);
+    return isNaN(num) ? { r: 0, g: 0, b: 0 } : {
+      r: (num >> 16) & 255,
+      g: (num >> 8) & 255,
+      b: num & 255
+    };
+  }
+
   destroy() {
+    this.colorPickerWidget = null;
+    const pickerContainer = document.getElementById('iro-color-picker');
+    if (pickerContainer) pickerContainer.innerHTML = '';
+    const popup = document.getElementById('color-palette-popup');
+    if (popup) popup.classList.add('hidden');
+    const btn = document.getElementById('custom-color-btn');
+    if (btn) {
+      btn.classList.remove('active');
+      if (btn._colorBtnListener) {
+        btn.removeEventListener('click', btn._colorBtnListener);
+        btn._colorBtnListener = null;
+      }
+    }
+
+    if (document._colorDocClickListener) {
+      document.removeEventListener('click', document._colorDocClickListener);
+      document._colorDocClickListener = null;
+    }
+    if (document._colorKeydownListener) {
+      document.removeEventListener('keydown', document._colorKeydownListener);
+      document._colorKeydownListener = null;
+    }
     if (this.animationId) cancelAnimationFrame(this.animationId);
     window.removeEventListener('resize', this._resizeHandler);
     if (this.model) {
@@ -1351,6 +1542,16 @@ class App {
     this._bindEvents();
     this._renderGrid();
     this._updateCounter();
+
+    // Restore open model view if page was refreshed
+    const hashMatch = window.location.hash.match(/#model=(.+)/);
+    const activeId = hashMatch ? decodeURIComponent(hashMatch[1]) : localStorage.getItem('3mf_active_project_id');
+    if (activeId) {
+      const project = this.projects.find(p => p.id === activeId);
+      if (project) {
+        await this._openProject(project.id);
+      }
+    }
   }
 
   _applySettings() {
@@ -1365,6 +1566,19 @@ class App {
   }
 
   _bindEvents() {
+    window.addEventListener('hashchange', () => {
+      const hashMatch = window.location.hash.match(/#model=(.+)/);
+      if (hashMatch) {
+        const id = decodeURIComponent(hashMatch[1]);
+        if (!this.currentProject || this.currentProject.id !== id) {
+          const p = this.projects.find(proj => proj.id === id);
+          if (p) this._openProject(p.id);
+        }
+      } else if (this.currentProject) {
+        this._showGridView();
+      }
+    });
+
     const addFilesBtn = document.getElementById('add-files-btn');
     const fileUpload = document.getElementById('file-upload');
     if (addFilesBtn && fileUpload) {
@@ -1945,6 +2159,11 @@ class App {
     if (!project) return;
 
     this.currentProject = project;
+    localStorage.setItem('3mf_active_project_id', id);
+    if (window.location.hash !== `#model=${encodeURIComponent(id)}`) {
+      window.location.hash = `model=${encodeURIComponent(id)}`;
+    }
+
     document.getElementById('detail-title').textContent = project.fileName;
     document.getElementById('grid-view').classList.add('hidden');
     document.getElementById('detail-view').classList.remove('hidden');
@@ -2044,6 +2263,10 @@ class App {
     document.getElementById('grid-view').classList.remove('hidden');
     if (this.viewer) { this.viewer.destroy(); this.viewer = null; }
     this.currentProject = null;
+    localStorage.removeItem('3mf_active_project_id');
+    if (window.location.hash.startsWith('#model=')) {
+      history.replaceState('', document.title, window.location.pathname + window.location.search);
+    }
   }
 
   async _downloadCurrent() {
