@@ -15,6 +15,7 @@ app.use(express.static(path.join(__dirname, 'src')));
 const DATA_DIR = path.join(__dirname, 'data');
 const TRASH_DIR = path.join(__dirname, 'trash');
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
+const LAYOUT_FILE = path.join(DATA_DIR, 'layout.json');
 
 if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -45,7 +46,7 @@ function saveServerSettings(newSettings) {
 }
 
 // Server Settings API
-app.use(express.json()); // Ensure JSON body parsing is available
+app.use(express.json({ limit: '50mb' })); // Ensure JSON body parsing is available
 
 app.get('/api/settings', (req, res) => {
   res.json(serverSettings);
@@ -54,6 +55,33 @@ app.get('/api/settings', (req, res) => {
 app.post('/api/settings', (req, res) => {
   saveServerSettings(req.body);
   res.json({ message: 'Settings saved successfully', settings: serverSettings });
+});
+
+// Server Layout API (Folders & Model Order persistence)
+app.get('/api/layout', (req, res) => {
+  if (fs.existsSync(LAYOUT_FILE)) {
+    try {
+      const data = fs.readFileSync(LAYOUT_FILE, 'utf8');
+      return res.json(JSON.parse(data));
+    } catch (err) {
+      console.error('Failed to read layout.json', err);
+    }
+  }
+  res.json({ folders: [], order: [] });
+});
+
+app.post('/api/layout', (req, res) => {
+  try {
+    const layoutData = {
+      folders: req.body.folders || [],
+      order: req.body.order || []
+    };
+    fs.writeFileSync(LAYOUT_FILE, JSON.stringify(layoutData, null, 2));
+    res.json({ message: 'Layout saved successfully' });
+  } catch (err) {
+    console.error('Failed to save layout.json', err);
+    res.status(500).json({ error: 'Failed to save layout' });
+  }
 });
 
 function cleanupTrash() {

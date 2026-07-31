@@ -227,6 +227,21 @@
             </div>
           </div>
         </div>
+
+        <div class="setting-group" style="margin-top: 12px;">
+          <label>Number of columns in folder:</label>
+          <div class="custom-select" id="folder-columns-select">
+            <div class="select-selected">Auto (Responsive)</div>
+            <div class="select-items select-hide">
+              <div data-value="auto">Auto (Responsive)</div>
+              <div data-value="2">2 Columns</div>
+              <div data-value="3">3 Columns</div>
+              <div data-value="4">4 Columns</div>
+              <div data-value="5">5 Columns</div>
+              <div data-value="6">6 Columns</div>
+            </div>
+          </div>
+        </div>
         
         <div class="setting-group" style="margin-top: 12px;">
           <label for="trash-days-input">Trash retention (days):</label>
@@ -276,6 +291,69 @@
           <input type="text" id="rename-input" class="form-input" placeholder="model.3mf">
         </div>
         <button id="save-rename" class="btn btn-primary" style="margin-top: 24px; width: 100%; justify-content: center;">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========== FOLDER MODAL ========== -->
+  <div id="folder-modal" class="modal hidden">
+    <div class="modal-content settings-content" style="max-width: 850px; width: 92%;">
+      <div class="modal-header">
+        <div style="display: flex; align-items: center; gap: 10px;">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--accent-cyan, #00AE42)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+          </svg>
+          <h2 id="folder-modal-title" style="margin: 0; font-size: 1.25rem;">Folder</h2>
+          <button id="folder-rename-btn" class="btn-icon" title="Rename Folder" style="padding: 4px; opacity: 0.7;">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
+              <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
+            </svg>
+          </button>
+        </div>
+        <button id="close-folder" class="btn-icon">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+      <div class="modal-body" style="padding-top: 16px;">
+        <div id="folder-items-grid" class="projects-grid" style="min-height: 200px;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========== FOLDER RENAME MODAL ========== -->
+  <div id="folder-rename-modal" class="modal hidden">
+    <div class="modal-content settings-content" style="max-width: 420px;">
+      <div class="modal-header">
+        <h2>Rename Folder</h2>
+        <button id="close-folder-rename" class="btn-icon">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="setting-group">
+          <label for="folder-rename-input">Enter new folder name:</label>
+          <input type="text" id="folder-rename-input" class="form-input" placeholder="Folder name">
+        </div>
+        <button id="save-folder-rename" class="btn btn-primary" style="margin-top: 24px; width: 100%; justify-content: center;">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========== FOLDER DELETE / UNPACK MODAL ========== -->
+  <div id="folder-delete-modal" class="modal hidden">
+    <div class="modal-content" style="max-width: 420px;">
+      <h3>Unpack Folder?</h3>
+      <p id="folder-delete-modal-text">All models contained in this folder will return to your main library.</p>
+      <div class="modal-actions">
+        <button id="folder-delete-cancel" class="btn btn-ghost">Cancel</button>
+        <button id="folder-delete-confirm" class="btn btn-danger">Unpack & Remove Folder</button>
       </div>
     </div>
   </div>

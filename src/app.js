@@ -1492,8 +1492,10 @@ class App {
     this.thumbnailUrls = new Map();
     this.currentView = 'library'; // 'library' or 'trash'
     this.trashFiles = [];
+    this.layoutOrder = [];
     this.settings = {
       gridColumns: 'auto',
+      folderGridColumns: 'auto',
       autoRotate: true
     };
   }
@@ -1501,24 +1503,41 @@ class App {
   async init() {
     await this.storage.init();
     const allStored = await this.storage.getAllProjects();
-    this.projects = [];
+    this.projects = [...allStored];
     
-    // Sync with server
+    // 1. Sync files with server
     try {
       const response = await fetch('/api/files');
       if (response.ok) {
         const serverFiles = await response.json();
+        const serverFilenames = new Set(serverFiles.map(sf => sf.filename));
+
+        // Keep local projects that exist on server
+        if (serverFiles.length > 0) {
+          this.projects = this.projects.filter(p => !p.isFolder && serverFilenames.has(p.fileName));
+        }
+
+        // Download any server files missing locally
         for (const sf of serverFiles) {
-          const local = allStored.find(p => p.fileName === sf.filename);
-          if (local) {
-            this.projects.push(local);
-          } else {
+          const exists = this.projects.some(p => !p.isFolder && p.fileName === sf.filename);
+          if (!exists) {
             try {
               const fRes = await fetch(sf.url);
               if (fRes.ok) {
                 const blob = await fRes.blob();
                 const file = new File([blob], sf.filename, { type: 'application/octet-stream' });
-                await this._addFile(file);
+                const parsed = await ThreeMFParser.parse(file);
+                const project = {
+                  id: 'file_' + encodeURIComponent(file.name).replace(/%/g, '_'),
+                  fileName: file.name,
+                  fileSize: file.size,
+                  dateAdded: new Date().toISOString(),
+                  thumbnail: parsed.thumbnail,
+                  settings: parsed.settings,
+                  profiles: parsed.profiles,
+                };
+                await this.storage.saveProject(project, parsed.arrayBuffer);
+                this.projects.push(project);
               }
             } catch (err) {
               console.error('Error downloading missing file:', sf.filename, err);
@@ -1530,18 +1549,66 @@ class App {
       console.error('Failed to sync files from server', err);
     }
 
-    // Load frontend settings
+    // 2. Fetch layout (folders & order) from server data/layout.json
+    try {
+      const layoutRes = await fetch('/api/layout');
+      if (layoutRes.ok) {
+        const layoutData = await layoutRes.json();
+        if (Array.isArray(layoutData.folders)) {
+          const foldersToUse = layoutData.folders;
+          const folderizedProjectIds = new Set();
+          const reconstructedProjects = [];
+
+          foldersToUse.forEach(sf => {
+            const folderItems = [];
+            const idsToMatch = new Set(sf.itemIds || []);
+            const namesToMatch = new Set(sf.fileNames || sf.filenames || []);
+
+            this.projects.forEach(p => {
+              if (p && !p.isFolder && (idsToMatch.has(p.id) || namesToMatch.has(p.fileName))) {
+                folderItems.push(p);
+                folderizedProjectIds.add(p.id);
+              }
+            });
+
+            if (folderItems.length > 0) {
+              reconstructedProjects.push({
+                id: sf.id,
+                isFolder: true,
+                name: sf.name || 'New Folder',
+                dateAdded: sf.dateAdded ? new Date(sf.dateAdded) : new Date(),
+                items: folderItems
+              });
+            }
+          });
+
+          this.projects.forEach(p => {
+            if (p && !folderizedProjectIds.has(p.id)) {
+              reconstructedProjects.push(p);
+            }
+          });
+
+          this.projects = reconstructedProjects;
+        }
+
+        if (Array.isArray(layoutData.order) && layoutData.order.length > 0) {
+          this.layoutOrder = layoutData.order;
+          localStorage.setItem('3mf_projects_order', JSON.stringify(layoutData.order));
+        }
+      }
+    } catch (e) {
+      console.warn('Could not fetch server layout', e);
+    }
+
+    // 3. Load frontend & backend settings
     const storedCols = localStorage.getItem('3mf_settings_gridColumns');
-    if (storedCols) {
-      this.settings.gridColumns = storedCols;
-    }
+    if (storedCols) this.settings.gridColumns = storedCols;
+    const storedFolderCols = localStorage.getItem('3mf_settings_folderGridColumns');
+    if (storedFolderCols) this.settings.folderGridColumns = storedFolderCols;
     const storedRotate = localStorage.getItem('3mf_settings_autoRotate');
-    if (storedRotate !== null) {
-      this.settings.autoRotate = storedRotate === 'true';
-    }
+    if (storedRotate !== null) this.settings.autoRotate = storedRotate === 'true';
     this._applySettings();
 
-    // Load backend settings
     try {
       const settingsRes = await fetch('/api/settings');
       if (settingsRes.ok) {
@@ -1549,7 +1616,6 @@ class App {
         this.settings.trashDays = sData.trashRetentionDays || 90;
       }
     } catch (e) {
-      console.warn('Could not load backend settings', e);
       this.settings.trashDays = 90;
     }
 
@@ -1561,10 +1627,7 @@ class App {
     const hashMatch = window.location.hash.match(/#model=(.+)/);
     const activeId = hashMatch ? decodeURIComponent(hashMatch[1]) : localStorage.getItem('3mf_active_project_id');
     if (activeId) {
-      const project = this.projects.find(p => p.id === activeId);
-      if (project) {
-        await this._openProject(project.id);
-      }
+      this._openProject(activeId);
     }
   }
 
@@ -1579,7 +1642,81 @@ class App {
     }
   }
 
+  async _syncLayoutWithServer() {
+    try {
+      const layoutRes = await fetch('/api/layout');
+      if (layoutRes.ok) {
+        const layoutData = await layoutRes.json();
+        let changed = false;
+
+        if (Array.isArray(layoutData.order)) {
+          this.layoutOrder = layoutData.order;
+          localStorage.setItem('3mf_projects_order', JSON.stringify(layoutData.order));
+          changed = true;
+        }
+
+        if (Array.isArray(layoutData.folders)) {
+          const foldersToUse = layoutData.folders;
+          const folderizedProjectIds = new Set();
+          const reconstructedProjects = [];
+
+          const flatProjects = [];
+          this.projects.forEach(p => {
+            if (p && p.isFolder && p.items) {
+              flatProjects.push(...p.items);
+            } else if (p) {
+              flatProjects.push(p);
+            }
+          });
+
+          foldersToUse.forEach(sf => {
+            const folderItems = [];
+            const idsToMatch = new Set(sf.itemIds || []);
+            const namesToMatch = new Set(sf.fileNames || sf.filenames || []);
+
+            flatProjects.forEach(p => {
+              if (p && !p.isFolder && (idsToMatch.has(p.id) || namesToMatch.has(p.fileName))) {
+                folderItems.push(p);
+                folderizedProjectIds.add(p.id);
+              }
+            });
+
+            if (folderItems.length > 0) {
+              reconstructedProjects.push({
+                id: sf.id,
+                isFolder: true,
+                name: sf.name || 'New Folder',
+                dateAdded: sf.dateAdded ? new Date(sf.dateAdded) : new Date(),
+                items: folderItems
+              });
+            }
+          });
+
+          flatProjects.forEach(p => {
+            if (p && !folderizedProjectIds.has(p.id)) {
+              reconstructedProjects.push(p);
+            }
+          });
+
+          this.projects = reconstructedProjects;
+          changed = true;
+        }
+
+        if (changed && this.currentView === 'library') {
+          this._renderGrid();
+          this._updateCounter();
+        }
+      }
+    } catch (e) {
+      console.warn('Sync layout check failed', e);
+    }
+  }
+
   _bindEvents() {
+    window.addEventListener('focus', () => {
+      this._syncLayoutWithServer();
+    });
+
     window.addEventListener('hashchange', () => {
       const hashMatch = window.location.hash.match(/#model=(.+)/);
       if (hashMatch) {
@@ -1614,38 +1751,62 @@ class App {
     const saveSettings = document.getElementById('save-settings');
     
     // Custom Select Logic
-    const selectSelected = document.querySelector('.select-selected');
-    const selectItemsContainer = document.querySelector('.select-items');
-    let currentSelectedValue = this.settings.gridColumns;
+    let currentGridColsVal = this.settings.gridColumns || 'auto';
+    let currentFolderColsVal = this.settings.folderGridColumns || 'auto';
 
-    if (selectSelected && selectItemsContainer) {
-      selectSelected.addEventListener('click', function(e) {
+    const setupCustomSelect = (containerId, setVal) => {
+      const container = document.getElementById(containerId);
+      if (!container) return;
+      const selected = container.querySelector('.select-selected');
+      const itemsContainer = container.querySelector('.select-items');
+      if (!selected || !itemsContainer) return;
+
+      selected.addEventListener('click', (e) => {
         e.stopPropagation();
-        this.classList.toggle('select-arrow-active');
-        selectItemsContainer.classList.toggle('select-hide');
+        document.querySelectorAll('.select-items').forEach(el => {
+          if (el !== itemsContainer) el.classList.add('select-hide');
+        });
+        document.querySelectorAll('.select-selected').forEach(el => {
+          if (el !== selected) el.classList.remove('select-arrow-active');
+        });
+        selected.classList.toggle('select-arrow-active');
+        itemsContainer.classList.toggle('select-hide');
       });
 
-      const items = selectItemsContainer.querySelectorAll('div');
-      items.forEach(item => {
-        item.addEventListener('click', function(e) {
-          selectSelected.innerHTML = this.innerHTML;
-          currentSelectedValue = this.getAttribute('data-value');
-          selectSelected.click();
+      itemsContainer.querySelectorAll('div').forEach(item => {
+        item.addEventListener('click', (e) => {
+          e.stopPropagation();
+          selected.innerHTML = item.innerHTML;
+          setVal(item.getAttribute('data-value'));
+          selected.classList.remove('select-arrow-active');
+          itemsContainer.classList.add('select-hide');
         });
       });
+    };
 
-      document.addEventListener('click', () => {
-        selectSelected.classList.remove('select-arrow-active');
-        selectItemsContainer.classList.add('select-hide');
-      });
-    }
+    setupCustomSelect('grid-columns-select', (val) => { currentGridColsVal = val; });
+    setupCustomSelect('folder-columns-select', (val) => { currentFolderColsVal = val; });
+
+    document.addEventListener('click', () => {
+      document.querySelectorAll('.select-selected').forEach(el => el.classList.remove('select-arrow-active'));
+      document.querySelectorAll('.select-items').forEach(el => el.classList.add('select-hide'));
+    });
 
     if (settingsBtn && settingsModal) {
       settingsBtn.addEventListener('click', () => {
-        currentSelectedValue = this.settings.gridColumns;
-        if (selectSelected) {
-          const activeItem = document.querySelector(`.select-items div[data-value="${currentSelectedValue}"]`);
-          if (activeItem) selectSelected.innerHTML = activeItem.innerHTML;
+        currentGridColsVal = this.settings.gridColumns || 'auto';
+        currentFolderColsVal = this.settings.folderGridColumns || 'auto';
+
+        const activeGridItem = document.querySelector(`#grid-columns-select .select-items div[data-value="${currentGridColsVal}"]`);
+        if (activeGridItem) {
+          const sel = document.querySelector('#grid-columns-select .select-selected');
+          if (sel) sel.innerHTML = activeGridItem.innerHTML;
+        }
+
+        const activeFolderItem = document.querySelector(`#folder-columns-select .select-items div[data-value="${currentFolderColsVal}"]`);
+        if (activeFolderItem) {
+          const sel = document.querySelector('#folder-columns-select .select-selected');
+          if (sel) sel.innerHTML = activeFolderItem.innerHTML;
         }
         
         const trashDaysInput = document.getElementById('trash-days-input');
@@ -1662,15 +1823,18 @@ class App {
       });
       closeSettings.addEventListener('click', () => settingsModal.classList.add('hidden'));
       saveSettings.addEventListener('click', async () => {
-        if (currentSelectedValue === 'auto') {
-          this.settings.gridColumns = 'auto';
-        } else {
-          const cols = parseInt(currentSelectedValue) || 3;
-          this.settings.gridColumns = Math.max(1, Math.min(10, cols));
-        }
+        this.settings.gridColumns = currentGridColsVal === 'auto' ? 'auto' : (parseInt(currentGridColsVal) || 3);
+        this.settings.folderGridColumns = currentFolderColsVal === 'auto' ? 'auto' : (parseInt(currentFolderColsVal) || 3);
+
         localStorage.setItem('3mf_settings_gridColumns', this.settings.gridColumns);
+        localStorage.setItem('3mf_settings_folderGridColumns', this.settings.folderGridColumns);
         this._applySettings();
         
+        // Refresh open folder grid layout if folder modal is open
+        if (this.activeFolder && !document.getElementById('folder-modal')?.classList.contains('hidden')) {
+          this._openFolderModal(this.activeFolder);
+        }
+
         const autoRotateInput = document.getElementById('auto-rotate-input');
         if (autoRotateInput) {
           this.settings.autoRotate = autoRotateInput.checked;
@@ -1777,6 +1941,98 @@ class App {
         if (e.key === 'Escape') closeRename();
       });
     }
+
+    // Folder modal listeners
+    const closeFolderBtn = document.getElementById('close-folder');
+    const folderModal = document.getElementById('folder-modal');
+    if (closeFolderBtn && folderModal) {
+      closeFolderBtn.addEventListener('click', () => {
+        folderModal.classList.add('hidden');
+      });
+      folderModal.addEventListener('click', (e) => {
+        if (e.target === folderModal) folderModal.classList.add('hidden');
+      });
+    }
+
+    const folderRenameBtn = document.getElementById('folder-rename-btn');
+    if (folderRenameBtn) {
+      folderRenameBtn.addEventListener('click', () => {
+        if (this.activeFolder) {
+          this._renameFolder(this.activeFolder);
+        }
+      });
+    }
+
+    // Folder Rename modal listeners
+    const folderRenameModal = document.getElementById('folder-rename-modal');
+    const closeFolderRenameBtn = document.getElementById('close-folder-rename');
+    const saveFolderRenameBtn = document.getElementById('save-folder-rename');
+    const folderRenameInput = document.getElementById('folder-rename-input');
+
+    const closeFolderRename = () => {
+      folderRenameModal?.classList.add('hidden');
+      this.folderRenameTarget = null;
+    };
+
+    if (closeFolderRenameBtn && folderRenameModal) {
+      closeFolderRenameBtn.addEventListener('click', closeFolderRename);
+      folderRenameModal.addEventListener('click', (e) => {
+        if (e.target === folderRenameModal) closeFolderRename();
+      });
+    }
+
+    const executeFolderRename = () => {
+      if (this.folderRenameTarget && folderRenameInput) {
+        const newName = folderRenameInput.value.trim();
+        if (newName) {
+          this.folderRenameTarget.name = newName;
+          const modalTitle = document.getElementById('folder-modal-title');
+          if (modalTitle && this.activeFolder === this.folderRenameTarget) {
+            modalTitle.textContent = newName;
+          }
+          this._saveFoldersAndProjects();
+          this._renderGrid();
+          Toast.show('Zmieniono nazwę folderu', 'success');
+        }
+      }
+      closeFolderRename();
+    };
+
+    saveFolderRenameBtn?.addEventListener('click', executeFolderRename);
+    folderRenameInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') executeFolderRename();
+      if (e.key === 'Escape') closeFolderRename();
+    });
+
+    // Folder Delete/Unpack modal listeners
+    const folderDeleteModal = document.getElementById('folder-delete-modal');
+    const folderDeleteCancelBtn = document.getElementById('folder-delete-cancel');
+    const folderDeleteConfirmBtn = document.getElementById('folder-delete-confirm');
+
+    const closeFolderDelete = () => {
+      folderDeleteModal?.classList.add('hidden');
+      this.folderDeleteTarget = null;
+    };
+
+    if (folderDeleteCancelBtn && folderDeleteModal) {
+      folderDeleteCancelBtn.addEventListener('click', closeFolderDelete);
+      folderDeleteModal.addEventListener('click', (e) => {
+        if (e.target === folderDeleteModal) closeFolderDelete();
+      });
+    }
+
+    folderDeleteConfirmBtn?.addEventListener('click', () => {
+      if (this.folderDeleteTarget) {
+        const folder = this.folderDeleteTarget;
+        const items = folder.items || [];
+        this.projects = this.projects.filter(p => p.id !== folder.id).concat(items);
+        document.getElementById('folder-modal')?.classList.add('hidden');
+        this._saveFoldersAndProjects();
+        this._renderGrid();
+        Toast.show(`Rozpakowano folder "${folder.name}"`, 'success');
+      }
+      closeFolderDelete();
+    });
 
     const trashBtn = document.getElementById('trash-view-btn');
     if (trashBtn) {
@@ -1956,7 +2212,7 @@ class App {
 
     const parsed = await ThreeMFParser.parse(file);
     const project = {
-      id: generateId(),
+      id: 'file_' + encodeURIComponent(file.name).replace(/%/g, '_'),
       fileName: file.name,
       fileSize: file.size,
       dateAdded: new Date().toISOString(),
@@ -1973,7 +2229,22 @@ class App {
   }
 
   async _deleteProject(id) {
-    const project = this.projects.find((p) => p.id === id);
+    let project = this.projects.find((p) => p.id === id);
+    let parentFolder = null;
+
+    if (!project) {
+      for (const item of this.projects) {
+        if (item.isFolder && item.items) {
+          const found = item.items.find(sub => sub.id === id);
+          if (found) {
+            project = found;
+            parentFolder = item;
+            break;
+          }
+        }
+      }
+    }
+
     if (project) {
       try {
         await fetch(`/api/files/${encodeURIComponent(project.fileName)}`, { method: 'DELETE' });
@@ -1981,12 +2252,25 @@ class App {
         console.error('Failed to delete from server:', err);
       }
     }
-    
-    // Do not delete from storage yet, so we keep the thumbnail for the trash view
-    this.projects = this.projects.filter((p) => p.id !== id);
+
+    if (parentFolder) {
+      parentFolder.items = parentFolder.items.filter(i => i.id !== id);
+      if (parentFolder.items.length === 0) {
+        this.projects = this.projects.filter(p => p.id !== parentFolder.id);
+        document.getElementById('folder-modal')?.classList.add('hidden');
+      } else {
+        if (!document.getElementById('folder-modal')?.classList.contains('hidden')) {
+          this._openFolderModal(parentFolder);
+        }
+      }
+    } else {
+      this.projects = this.projects.filter((p) => p.id !== id);
+    }
+
+    this._saveFoldersAndProjects();
     this._renderGrid();
     this._updateCounter();
-    Toast.show('Project deleted', 'success');
+    Toast.show('Model przeniesiony do kosza', 'success');
   }
 
   _reorderProjects(draggedId, targetId) {
@@ -2036,19 +2320,33 @@ class App {
       if (savedOrderStr) {
         try {
           const savedOrder = JSON.parse(savedOrderStr);
+          const getOrderIndex = (item) => {
+            if (!item) return -1;
+            let idx = savedOrder.indexOf(item.id);
+            if (idx !== -1) return idx;
+
+            if (!item.isFolder && item.fileName) {
+              const formattedId = 'file_' + encodeURIComponent(item.fileName).replace(/%/g, '_');
+              idx = savedOrder.indexOf(formattedId);
+              if (idx !== -1) return idx;
+              idx = savedOrder.indexOf(item.fileName);
+              if (idx !== -1) return idx;
+            }
+
+            return -1;
+          };
+
           sorted.sort((a, b) => {
-            const idxA = savedOrder.indexOf(a.id);
-            const idxB = savedOrder.indexOf(b.id);
+            const idxA = getOrderIndex(a);
+            const idxB = getOrderIndex(b);
             if (idxA !== -1 && idxB !== -1) return idxA - idxB;
             if (idxA !== -1) return -1;
             if (idxB !== -1) return 1;
-            return (a.order ?? 0) - (b.order ?? 0);
+            return 0;
           });
         } catch (e) {
-          sorted.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+          console.error('Failed to sort grid order', e);
         }
-      } else {
-        sorted.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
       }
     }
 
@@ -2057,7 +2355,12 @@ class App {
     }
   }
 
-  _createCard(project) {
+  _createCard(item, isInsideModal = false) {
+    if (item.isFolder) {
+      return this._createFolderCard(item);
+    }
+
+    const project = item;
     const card = document.createElement('div');
     card.className = 'project-card';
     card.dataset.id = project.id;
@@ -2091,10 +2394,10 @@ class App {
       const now = new Date();
       const diffMs = expirationDate.getTime() - now.getTime();
       const daysLeft = Math.max(0, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
-      daysLeftText = daysLeft === 1 ? '1 dzień do usunięcia' : `${daysLeft} dni do usunięcia`;
+      daysLeftText = daysLeft === 1 ? '1 day left' : `${daysLeft} days left`;
 
       trashBadgeHtml = `
-        <div class="card-trash-badge" title="${daysLeft} dni do automatycznego usunięcia z kosza">
+        <div class="card-trash-badge" title="${daysLeft} days left until auto-deletion">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="10"></circle>
             <polyline points="12 6 12 12 16 14"></polyline>
@@ -2152,7 +2455,9 @@ class App {
 
     // Events
     if (this.currentView === 'library') {
-      this._makeCardInteractive(card, project);
+      if (!isInsideModal) {
+        this._makeCardInteractive(card, project);
+      }
       card.querySelector('.card-download').addEventListener('click', (e) => {
         e.stopPropagation();
         const a = document.createElement('a');
@@ -2179,7 +2484,7 @@ class App {
           if (res.ok) {
             Toast.show('Project restored', 'success');
             await this._loadTrash();
-            this.init(); // resync library from server
+            this.init();
           } else {
             Toast.show('Failed to restore project', 'error');
           }
@@ -2211,7 +2516,72 @@ class App {
     return card;
   }
 
-  _makeCardInteractive(card, project) {
+  _createFolderCard(folder) {
+    const card = document.createElement('div');
+    card.className = 'project-card folder-card';
+    card.dataset.id = folder.id;
+
+    let miniThumbs = '';
+    const items = folder.items || [];
+    for (let i = 0; i < 4; i++) {
+      const sub = items[i];
+      if (sub && sub.thumbnail) {
+        let url = this.thumbnailUrls.get(sub.id);
+        if (!url) {
+          url = URL.createObjectURL(sub.thumbnail);
+          this.thumbnailUrls.set(sub.id, url);
+        }
+        miniThumbs += `<div class="folder-mini-thumb"><img src="${url}"></div>`;
+      } else if (sub) {
+        miniThumbs += `<div class="folder-mini-thumb"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg></div>`;
+      } else {
+        miniThumbs += `<div class="folder-mini-thumb"></div>`;
+      }
+    }
+
+    card.innerHTML = `
+      <div class="card-thumbnail">
+        <div class="folder-thumbnail-grid">${miniThumbs}</div>
+      </div>
+      <div class="card-info">
+        <div class="card-title" title="${folder.name}">${folder.name}</div>
+        <div class="card-meta">
+          <span class="card-size" style="color: var(--accent-cyan, #00AE42); font-weight: 600;">${items.length} ${items.length === 1 ? 'model' : 'models'}</span>
+        </div>
+      </div>
+      <div class="card-actions">
+        <div class="card-action card-rename-folder" title="Rename Folder">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
+            <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
+          </svg>
+        </div>
+        <div class="card-action card-delete-folder" title="Unpack / Delete Folder">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 6h18"></path>
+            <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"></path>
+            <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"></path>
+          </svg>
+        </div>
+      </div>
+    `;
+
+    this._makeCardInteractive(card, folder);
+
+    card.querySelector('.card-rename-folder').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this._renameFolder(folder);
+    });
+
+    card.querySelector('.card-delete-folder').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this._promptDeleteFolder(folder);
+    });
+
+    return card;
+  }
+
+  _makeCardInteractive(card, item) {
     card.draggable = true;
     let isDraggingThis = false;
 
@@ -2224,8 +2594,8 @@ class App {
       isDraggingThis = true;
       card.classList.add('dragging');
       e.dataTransfer.effectAllowed = 'move';
-      e.dataTransfer.setData('text/plain', project.id);
-      e.dataTransfer.setData('application/x-3mf-card', project.id);
+      e.dataTransfer.setData('text/plain', item.id);
+      e.dataTransfer.setData('application/x-3mf-card', item.id);
     });
 
     card.addEventListener('dragover', (e) => {
@@ -2233,6 +2603,35 @@ class App {
       e.preventDefault();
       e.dataTransfer.dropEffect = 'move';
 
+      const rect = card.getBoundingClientRect();
+      const relativeX = e.clientX - rect.left;
+      const relativeY = e.clientY - rect.top;
+
+      const centerX = rect.width / 2;
+      const centerY = rect.height / 2;
+      const distFromCenter = Math.hypot(relativeX - centerX, relativeY - centerY);
+
+      // Android-style center hover-hold check to trigger folder creation/combination
+      if (distFromCenter < rect.width * 0.35) {
+        if (!card._folderHoldTimer) {
+          card._folderHoldTimer = setTimeout(() => {
+            card.classList.add('card-folder-hover');
+            this._pendingFolderTarget = item;
+          }, 350);
+        }
+        return;
+      } else {
+        if (card._folderHoldTimer) {
+          clearTimeout(card._folderHoldTimer);
+          card._folderHoldTimer = null;
+        }
+        card.classList.remove('card-folder-hover');
+        if (this._pendingFolderTarget === item) {
+          this._pendingFolderTarget = null;
+        }
+      }
+
+      // Normal swap logic if mouse is near edges
       const now = Date.now();
       if (now - (this._lastSwapTime || 0) < 160) return;
 
@@ -2240,24 +2639,17 @@ class App {
       const draggingCard = grid ? grid.querySelector('.project-card.dragging') : null;
       if (!draggingCard || draggingCard === card) return;
 
-      const rect = card.getBoundingClientRect();
-      const relativeX = e.clientX - rect.left;
-      const relativeY = e.clientY - rect.top;
       const isNext = (relativeX > rect.width * 0.5) || (relativeY > rect.height * 0.5 && Math.abs(relativeX - rect.width * 0.5) < rect.width * 0.25);
-
       const targetSibling = isNext ? card.nextSibling : card;
       if (draggingCard.nextSibling === targetSibling || draggingCard === targetSibling) return;
 
-      // 1. Record positions before DOM swap
       const allCards = Array.from(grid.children).filter(c => c.classList.contains('project-card'));
       const firstPositions = new Map();
       allCards.forEach(c => firstPositions.set(c, c.getBoundingClientRect()));
 
-      // 2. Perform DOM swap and set debounce timestamp
       grid.insertBefore(draggingCard, targetSibling);
       this._lastSwapTime = now;
 
-      // 3. FLIP smooth transition for siblings moving out of the way
       allCards.forEach(c => {
         if (c === draggingCard) return;
         const first = firstPositions.get(c);
@@ -2277,19 +2669,42 @@ class App {
       });
     });
 
+    const finalizeDrop = (e) => {
+      if (card._folderHoldTimer) {
+        clearTimeout(card._folderHoldTimer);
+        card._folderHoldTimer = null;
+      }
+      document.querySelectorAll('.project-card.card-folder-hover').forEach(el => {
+        if (el._folderHoldTimer) clearTimeout(el._folderHoldTimer);
+        el.classList.remove('card-folder-hover');
+      });
+
+      if (this._pendingFolderTarget) {
+        const draggedId = e.dataTransfer ? (e.dataTransfer.getData('application/x-3mf-card') || e.dataTransfer.getData('text/plain')) : null;
+        const targetItem = this._pendingFolderTarget;
+        this._pendingFolderTarget = null;
+
+        if (draggedId) {
+          this._createOrAddToFolder(draggedId, targetItem);
+          return;
+        }
+      }
+
+      this._saveFoldersAndProjects();
+    };
+
     card.addEventListener('drop', (e) => {
       if (!this.isDraggingCard && !e.dataTransfer.types.includes('application/x-3mf-card')) return;
       e.preventDefault();
       e.stopPropagation();
-      this._saveGridOrderFromDOM();
+      finalizeDrop(e);
     });
 
-    card.addEventListener('dragend', () => {
+    card.addEventListener('dragend', (e) => {
       card.classList.remove('dragging');
-      document.querySelectorAll('.project-card.drag-over').forEach(el => el.classList.remove('drag-over'));
       this.isDraggingCard = false;
       setTimeout(() => { isDraggingThis = false; }, 50);
-      this._saveGridOrderFromDOM();
+      finalizeDrop(e);
     });
 
     card.addEventListener('click', (e) => {
@@ -2298,7 +2713,11 @@ class App {
         e.stopPropagation();
         return;
       }
-      this._openProject(project.id);
+      if (item.isFolder) {
+        this._openFolderModal(item);
+      } else {
+        this._openProject(item.id);
+      }
     });
   }
 
@@ -2321,6 +2740,206 @@ class App {
 
     localStorage.setItem('3mf_projects_order', JSON.stringify(newDomIds));
     this.storage.saveProjects(this.projects);
+
+    // Sync updated order and folders to server data/layout.json
+    const foldersData = this.projects
+      .filter(p => p.isFolder)
+      .map(f => ({
+        id: f.id,
+        isFolder: true,
+        name: f.name,
+        dateAdded: f.dateAdded,
+        itemIds: (f.items || []).map(i => i.id),
+        fileNames: (f.items || []).map(i => i.fileName)
+      }));
+
+    const currentOrder = this.projects.map(p => p.isFolder ? p.id : (p.id || ('file_' + p.fileName)));
+    fetch('/api/layout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ folders: foldersData, order: currentOrder })
+    }).catch(err => console.error('Failed to sync layout to server', err));
+  }
+
+  _createOrAddToFolder(sourceId, targetItem) {
+    const sourceIdx = this.projects.findIndex(p => p.id === sourceId);
+    if (sourceIdx === -1) return;
+
+    const sourceItem = this.projects[sourceIdx];
+    if (!sourceItem || sourceItem.id === targetItem.id) return;
+
+    if (targetItem.isFolder) {
+      targetItem.items.push(sourceItem);
+      this.projects.splice(sourceIdx, 1);
+      Toast.show(`Added "${sourceItem.fileName}" to folder "${targetItem.name}"`, 'success');
+    } else {
+      const targetIdx = this.projects.findIndex(p => p.id === targetItem.id);
+      if (targetIdx === -1) return;
+
+      const newFolder = {
+        id: 'folder_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5),
+        isFolder: true,
+        name: 'New Folder',
+        dateAdded: new Date(),
+        items: [ targetItem, sourceItem ]
+      };
+
+      const itemsToRemove = new Set([sourceId, targetItem.id]);
+      this.projects = this.projects.filter(p => !itemsToRemove.has(p.id));
+      const insertIndex = Math.min(targetIdx, this.projects.length);
+      this.projects.splice(insertIndex, 0, newFolder);
+      Toast.show('Created new folder', 'success');
+    }
+
+    this._saveFoldersAndProjects();
+    this._renderGrid();
+  }
+
+  _openFolderModal(folder) {
+    this.activeFolder = folder;
+    const modal = document.getElementById('folder-modal');
+    const title = document.getElementById('folder-modal-title');
+    const grid = document.getElementById('folder-items-grid');
+
+    if (!modal || !grid || !title) return;
+
+    title.textContent = folder.name || 'New Folder';
+    grid.innerHTML = '';
+
+    if (this.settings.folderGridColumns && this.settings.folderGridColumns !== 'auto') {
+      grid.style.setProperty('grid-template-columns', `repeat(${this.settings.folderGridColumns}, 1fr)`, 'important');
+    } else {
+      grid.style.setProperty('grid-template-columns', 'repeat(auto-fill, minmax(210px, 1fr))', 'important');
+    }
+
+    (folder.items || []).forEach((item) => {
+      const card = this._createCard(item, true);
+      const cardActions = card.querySelector('.card-actions');
+      if (cardActions) {
+        cardActions.innerHTML = `
+          <div class="card-action card-download" title="Download model" data-filename="${item.fileName}">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="7 10 12 15 17 10"></polyline>
+              <line x1="12" y1="15" x2="12" y2="3"></line>
+            </svg>
+          </div>
+          <div class="card-action card-extract" title="Extract from folder">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M18 15l-6-6-6 6"></path>
+            </svg>
+          </div>
+          <div class="card-action card-delete" title="Move to Trash">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 6h18"></path>
+              <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"></path>
+              <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"></path>
+            </svg>
+          </div>
+        `;
+
+        card.querySelector('.card-download')?.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const a = document.createElement('a');
+          a.href = `/files/${encodeURIComponent(item.fileName)}`;
+          a.download = item.fileName;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          Toast.show(`Downloading: ${item.fileName}`, 'success');
+        });
+
+        card.querySelector('.card-extract')?.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this._removeModelFromFolder(folder, item.id);
+        });
+
+        card.querySelector('.card-delete')?.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.deleteTargetId = item.id;
+          document.getElementById('delete-modal-text').textContent =
+            `Are you sure you want to move "${item.fileName}" to trash?`;
+          document.getElementById('delete-modal').classList.remove('hidden');
+        });
+      }
+
+      card.addEventListener('click', () => {
+        modal.classList.add('hidden');
+        this._openProject(item.id);
+      });
+
+      grid.appendChild(card);
+    });
+
+    modal.classList.remove('hidden');
+  }
+
+  _removeModelFromFolder(folder, itemId) {
+    const idx = folder.items.findIndex(i => i.id === itemId);
+    if (idx === -1) return;
+
+    const [extracted] = folder.items.splice(idx, 1);
+    this.projects.push(extracted);
+
+    if (folder.items.length === 0) {
+      this.projects = this.projects.filter(p => p.id !== folder.id);
+      document.getElementById('folder-modal').classList.add('hidden');
+    } else {
+      this._openFolderModal(folder);
+    }
+
+    this._saveFoldersAndProjects();
+    this._renderGrid();
+    Toast.show(`Extracted "${extracted.fileName}" from folder`, 'success');
+  }
+
+  _renameFolder(folder) {
+    this.folderRenameTarget = folder;
+    const modal = document.getElementById('folder-rename-modal');
+    const input = document.getElementById('folder-rename-input');
+    if (modal && input) {
+      input.value = folder.name || 'New Folder';
+      modal.classList.remove('hidden');
+      setTimeout(() => {
+        input.focus();
+        input.select();
+      }, 50);
+    }
+  }
+
+  _promptDeleteFolder(folder) {
+    this.folderDeleteTarget = folder;
+    const modal = document.getElementById('folder-delete-modal');
+    const text = document.getElementById('folder-delete-modal-text');
+    if (modal) {
+      if (text) {
+        text.textContent = `Are you sure you want to unpack folder "${folder.name}"? All models will return to your main library.`;
+      }
+      modal.classList.remove('hidden');
+    }
+  }
+
+  _saveFoldersAndProjects() {
+    const foldersData = this.projects
+      .filter(p => p.isFolder)
+      .map(f => ({
+        id: f.id,
+        isFolder: true,
+        name: f.name,
+        dateAdded: f.dateAdded,
+        itemIds: (f.items || []).map(i => i.id),
+        fileNames: (f.items || []).map(i => i.fileName)
+      }));
+    localStorage.setItem('3mf_folders_data', JSON.stringify(foldersData));
+    this._saveGridOrderFromDOM();
+
+    // Persist layout (folders & order) to server
+    const currentOrder = this.projects.map(p => p.isFolder ? p.id : (p.id || ('file_' + p.fileName)));
+    fetch('/api/layout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ folders: foldersData, order: currentOrder })
+    }).catch(err => console.error('Failed to sync layout to server', err));
   }
 
   async _loadTrash() {
@@ -2361,7 +2980,18 @@ class App {
   }
 
   async _openProject(id) {
-    const project = this.projects.find((p) => p.id === id);
+    let project = this.projects.find((p) => p.id === id);
+    if (!project) {
+      for (const item of this.projects) {
+        if (item.isFolder && item.items) {
+          const found = item.items.find(sub => sub.id === id);
+          if (found) {
+            project = found;
+            break;
+          }
+        }
+      }
+    }
     if (!project) return;
 
     this.currentProject = project;
