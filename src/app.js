@@ -1500,26 +1500,154 @@ class App {
     };
   }
 
+  _findProject(query) {
+    if (!query) return null;
+    const cleanQuery = String(query).trim();
+    const formattedQuery = cleanQuery.startsWith('file_') ? cleanQuery : 'file_' + encodeURIComponent(cleanQuery).replace(/%/g, '_');
+
+    const searchPool = [];
+    this.projects.forEach(p => {
+      if (p && p.isFolder && Array.isArray(p.items)) {
+        searchPool.push(...p.items);
+      } else if (p) {
+        searchPool.push(p);
+      }
+    });
+
+    return searchPool.find(p => 
+      p.id === cleanQuery || 
+      p.id === formattedQuery || 
+      p.fileName === cleanQuery ||
+      ('file_' + encodeURIComponent(p.fileName).replace(/%/g, '_')) === formattedQuery ||
+      ('file_' + encodeURIComponent(p.fileName).replace(/%/g, '_')) === cleanQuery
+    ) || null;
+  }
+
+  _reconstructFoldersFromLayout(foldersToUse) {
+    if (!Array.isArray(foldersToUse)) return;
+
+    // Collect all projects into a unique pool by fileName
+    const uniquePoolMap = new Map();
+    this.projects.forEach(p => {
+      if (p && p.isFolder && Array.isArray(p.items)) {
+        p.items.forEach(item => {
+          if (item && item.fileName) uniquePoolMap.set(item.fileName, item);
+        });
+      } else if (p && !p.isFolder && p.fileName) {
+        uniquePoolMap.set(p.fileName, p);
+      }
+    });
+
+    const flatProjects = Array.from(uniquePoolMap.values());
+    const folderizedFileNames = new Set();
+    const reconstructedProjects = [];
+
+    foldersToUse.forEach(sf => {
+      const folderItems = [];
+      const seenFileNamesInFolder = new Set();
+      const idsToMatch = new Set(sf.itemIds || []);
+      const namesToMatch = new Set(sf.fileNames || sf.filenames || []);
+
+      flatProjects.forEach(p => {
+        if (!p || !p.fileName) return;
+        if (seenFileNamesInFolder.has(p.fileName)) return;
+
+        const canonicalId = 'file_' + encodeURIComponent(p.fileName).replace(/%/g, '_');
+        if (idsToMatch.has(p.id) || idsToMatch.has(canonicalId) || namesToMatch.has(p.fileName)) {
+          folderItems.push(p);
+          seenFileNamesInFolder.add(p.fileName);
+          folderizedFileNames.add(p.fileName);
+        }
+      });
+
+      if (folderItems.length > 0) {
+        reconstructedProjects.push({
+          id: sf.id || ('folder_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5)),
+          isFolder: true,
+          name: sf.name || 'New Folder',
+          dateAdded: sf.dateAdded ? new Date(sf.dateAdded) : new Date(),
+          items: folderItems
+        });
+      }
+    });
+
+    flatProjects.forEach(p => {
+      if (p && p.fileName && !folderizedFileNames.has(p.fileName)) {
+        reconstructedProjects.push(p);
+      }
+    });
+
+    this.projects = reconstructedProjects;
+  }
+
   async init() {
     await this.storage.init();
     const allStored = await this.storage.getAllProjects();
-    this.projects = [...allStored];
     
-    // 1. Sync files with server
+    // Flatten stored projects from IndexedDB
+    const rawProjects = [];
+    allStored.forEach(p => {
+      if (p && p.isFolder && Array.isArray(p.items)) {
+        rawProjects.push(...p.items);
+      } else if (p && !p.isFolder) {
+        rawProjects.push(p);
+      }
+    });
+
+    // Deduplicate by fileName and set canonical ID
+    const uniqueProjectsMap = new Map();
+    rawProjects.forEach(p => {
+      if (p && p.fileName) {
+        p.id = 'file_' + encodeURIComponent(p.fileName).replace(/%/g, '_');
+        if (!uniqueProjectsMap.has(p.fileName)) {
+          uniqueProjectsMap.set(p.fileName, p);
+        }
+      }
+    });
+
+    this.projects = Array.from(uniqueProjectsMap.values());
+
+    // 1. Sync files with server & cleanup trash/deleted files
     try {
       const response = await fetch('/api/files');
+      const trashResponse = await fetch('/api/trash');
+
       if (response.ok) {
         const serverFiles = await response.json();
         const serverFilenames = new Set(serverFiles.map(sf => sf.filename));
 
-        // Keep local projects that exist on server
-        if (serverFiles.length > 0) {
-          this.projects = this.projects.filter(p => !p.isFolder && serverFilenames.has(p.fileName));
+        let trashFilenames = new Set();
+        if (trashResponse.ok) {
+          const trashFiles = await trashResponse.json();
+          trashFiles.forEach(tf => {
+            if (tf.originalName) trashFilenames.add(tf.originalName);
+          });
         }
+
+        // Clean up local projects that are in trash or missing from server /api/files
+        const activeProjects = [];
+        for (const p of this.projects) {
+          if (p && !p.isFolder) {
+            const isTrash = trashFilenames.has(p.fileName);
+            const isActiveOnServer = serverFilenames.has(p.fileName);
+
+            if (isActiveOnServer && !isTrash) {
+              activeProjects.push(p);
+            } else {
+              // Delete from IndexedDB so trashed/deleted projects don't linger
+              await this.storage.deleteProject(p.id);
+              const canonicalId = 'file_' + encodeURIComponent(p.fileName).replace(/%/g, '_');
+              if (p.id !== canonicalId) {
+                await this.storage.deleteProject(canonicalId);
+              }
+            }
+          }
+        }
+        this.projects = activeProjects;
 
         // Download any server files missing locally
         for (const sf of serverFiles) {
-          const exists = this.projects.some(p => !p.isFolder && p.fileName === sf.filename);
+          const exists = this._findProject(sf.filename);
           if (!exists) {
             try {
               const fRes = await fetch(sf.url);
@@ -1549,55 +1677,38 @@ class App {
       console.error('Failed to sync files from server', err);
     }
 
-    // 2. Fetch layout (folders & order) from server data/layout.json
+    // 2. Fetch layout (folders & order) from server data/layout.json, fallback to localStorage
+    let layoutData = null;
     try {
       const layoutRes = await fetch('/api/layout');
       if (layoutRes.ok) {
-        const layoutData = await layoutRes.json();
-        if (Array.isArray(layoutData.folders)) {
-          const foldersToUse = layoutData.folders;
-          const folderizedProjectIds = new Set();
-          const reconstructedProjects = [];
-
-          foldersToUse.forEach(sf => {
-            const folderItems = [];
-            const idsToMatch = new Set(sf.itemIds || []);
-            const namesToMatch = new Set(sf.fileNames || sf.filenames || []);
-
-            this.projects.forEach(p => {
-              if (p && !p.isFolder && (idsToMatch.has(p.id) || namesToMatch.has(p.fileName))) {
-                folderItems.push(p);
-                folderizedProjectIds.add(p.id);
-              }
-            });
-
-            if (folderItems.length > 0) {
-              reconstructedProjects.push({
-                id: sf.id,
-                isFolder: true,
-                name: sf.name || 'New Folder',
-                dateAdded: sf.dateAdded ? new Date(sf.dateAdded) : new Date(),
-                items: folderItems
-              });
-            }
-          });
-
-          this.projects.forEach(p => {
-            if (p && !folderizedProjectIds.has(p.id)) {
-              reconstructedProjects.push(p);
-            }
-          });
-
-          this.projects = reconstructedProjects;
-        }
-
-        if (Array.isArray(layoutData.order) && layoutData.order.length > 0) {
-          this.layoutOrder = layoutData.order;
-          localStorage.setItem('3mf_projects_order', JSON.stringify(layoutData.order));
-        }
+        layoutData = await layoutRes.json();
       }
     } catch (e) {
       console.warn('Could not fetch server layout', e);
+    }
+
+    // Fallback to localStorage if server layout is missing or empty
+    if (!layoutData || (!layoutData.folders?.length && !layoutData.order?.length)) {
+      const localFoldersStr = localStorage.getItem('3mf_folders_data');
+      const localOrderStr = localStorage.getItem('3mf_projects_order');
+      if (localFoldersStr || localOrderStr) {
+        layoutData = {
+          folders: localFoldersStr ? JSON.parse(localFoldersStr) : [],
+          order: localOrderStr ? JSON.parse(localOrderStr) : []
+        };
+      }
+    }
+
+    if (layoutData) {
+      if (Array.isArray(layoutData.folders) && layoutData.folders.length > 0) {
+        this._reconstructFoldersFromLayout(layoutData.folders);
+      }
+
+      if (Array.isArray(layoutData.order) && layoutData.order.length > 0) {
+        this.layoutOrder = layoutData.order;
+        localStorage.setItem('3mf_projects_order', JSON.stringify(layoutData.order));
+      }
     }
 
     // 3. Load frontend & backend settings
@@ -1656,49 +1767,7 @@ class App {
         }
 
         if (Array.isArray(layoutData.folders)) {
-          const foldersToUse = layoutData.folders;
-          const folderizedProjectIds = new Set();
-          const reconstructedProjects = [];
-
-          const flatProjects = [];
-          this.projects.forEach(p => {
-            if (p && p.isFolder && p.items) {
-              flatProjects.push(...p.items);
-            } else if (p) {
-              flatProjects.push(p);
-            }
-          });
-
-          foldersToUse.forEach(sf => {
-            const folderItems = [];
-            const idsToMatch = new Set(sf.itemIds || []);
-            const namesToMatch = new Set(sf.fileNames || sf.filenames || []);
-
-            flatProjects.forEach(p => {
-              if (p && !p.isFolder && (idsToMatch.has(p.id) || namesToMatch.has(p.fileName))) {
-                folderItems.push(p);
-                folderizedProjectIds.add(p.id);
-              }
-            });
-
-            if (folderItems.length > 0) {
-              reconstructedProjects.push({
-                id: sf.id,
-                isFolder: true,
-                name: sf.name || 'New Folder',
-                dateAdded: sf.dateAdded ? new Date(sf.dateAdded) : new Date(),
-                items: folderItems
-              });
-            }
-          });
-
-          flatProjects.forEach(p => {
-            if (p && !folderizedProjectIds.has(p.id)) {
-              reconstructedProjects.push(p);
-            }
-          });
-
-          this.projects = reconstructedProjects;
+          this._reconstructFoldersFromLayout(layoutData.folders);
           changed = true;
         }
 
@@ -1721,8 +1790,8 @@ class App {
       const hashMatch = window.location.hash.match(/#model=(.+)/);
       if (hashMatch) {
         const id = decodeURIComponent(hashMatch[1]);
-        if (!this.currentProject || this.currentProject.id !== id) {
-          const p = this.projects.find(proj => proj.id === id);
+        if (!this.currentProject || (this.currentProject.id !== id && this.currentProject.fileName !== id)) {
+          const p = this._findProject(id);
           if (p) this._openProject(p.id);
         }
       } else if (this.currentProject) {
@@ -2229,48 +2298,46 @@ class App {
   }
 
   async _deleteProject(id) {
-    let project = this.projects.find((p) => p.id === id);
-    let parentFolder = null;
+    const project = this._findProject(id);
+    if (!project) return;
 
-    if (!project) {
-      for (const item of this.projects) {
-        if (item.isFolder && item.items) {
-          const found = item.items.find(sub => sub.id === id);
-          if (found) {
-            project = found;
-            parentFolder = item;
-            break;
-          }
-        }
-      }
+    const fn = project.fileName;
+
+    // 1. Delete on server (moves to trash folder)
+    try {
+      await fetch(`/api/files/${encodeURIComponent(fn)}`, { method: 'DELETE' });
+    } catch (err) {
+      console.error('Failed to delete from server:', err);
     }
 
-    if (project) {
-      try {
-        await fetch(`/api/files/${encodeURIComponent(project.fileName)}`, { method: 'DELETE' });
-      } catch (err) {
-        console.error('Failed to delete from server:', err);
-      }
+    // 2. Delete from IndexedDB
+    if (project.id) {
+      await this.storage.deleteProject(project.id);
+    }
+    const canonicalId = 'file_' + encodeURIComponent(fn).replace(/%/g, '_');
+    if (project.id !== canonicalId) {
+      await this.storage.deleteProject(canonicalId);
     }
 
-    if (parentFolder) {
-      parentFolder.items = parentFolder.items.filter(i => i.id !== id);
-      if (parentFolder.items.length === 0) {
-        this.projects = this.projects.filter(p => p.id !== parentFolder.id);
-        document.getElementById('folder-modal')?.classList.add('hidden');
-      } else {
-        if (!document.getElementById('folder-modal')?.classList.contains('hidden')) {
-          this._openFolderModal(parentFolder);
-        }
+    // 3. Remove project from state (both top-level and folders)
+    this.projects = this.projects.filter(p => {
+      if (p.isFolder && Array.isArray(p.items)) {
+        p.items = p.items.filter(i => i.fileName !== fn && i.id !== project.id);
+        return p.items.length > 0;
       }
-    } else {
-      this.projects = this.projects.filter((p) => p.id !== id);
-    }
+      return p.fileName !== fn && p.id !== project.id;
+    });
 
+    // 4. Save updated layout
     this._saveFoldersAndProjects();
     this._renderGrid();
     this._updateCounter();
-    Toast.show('Model przeniesiony do kosza', 'success');
+    Toast.show(`Moved "${fn}" to trash`, 'info');
+
+    // 5. Close detail view if currently open
+    if (this.currentProject && (this.currentProject.fileName === fn || this.currentProject.id === project.id)) {
+      this._showGridView();
+    }
   }
 
   _reorderProjects(draggedId, targetId) {
@@ -2326,10 +2393,17 @@ class App {
             if (idx !== -1) return idx;
 
             if (!item.isFolder && item.fileName) {
-              const formattedId = 'file_' + encodeURIComponent(item.fileName).replace(/%/g, '_');
-              idx = savedOrder.indexOf(formattedId);
+              const canonicalId = 'file_' + encodeURIComponent(item.fileName).replace(/%/g, '_');
+              idx = savedOrder.indexOf(canonicalId);
               if (idx !== -1) return idx;
+
               idx = savedOrder.indexOf(item.fileName);
+              if (idx !== -1) return idx;
+
+              idx = savedOrder.findIndex(savedId => {
+                if (typeof savedId !== 'string') return false;
+                return savedId.includes(item.fileName) || item.fileName.includes(savedId);
+              });
               if (idx !== -1) return idx;
             }
 
@@ -2738,7 +2812,12 @@ class App {
       return 0;
     });
 
-    localStorage.setItem('3mf_projects_order', JSON.stringify(newDomIds));
+    const canonicalOrder = this.projects.map(p => {
+      if (p.isFolder) return p.id;
+      return 'file_' + encodeURIComponent(p.fileName).replace(/%/g, '_');
+    });
+
+    localStorage.setItem('3mf_projects_order', JSON.stringify(canonicalOrder));
     this.storage.saveProjects(this.projects);
 
     // Sync updated order and folders to server data/layout.json
@@ -2749,15 +2828,14 @@ class App {
         isFolder: true,
         name: f.name,
         dateAdded: f.dateAdded,
-        itemIds: (f.items || []).map(i => i.id),
+        itemIds: (f.items || []).map(i => i.id || ('file_' + encodeURIComponent(i.fileName).replace(/%/g, '_'))),
         fileNames: (f.items || []).map(i => i.fileName)
       }));
 
-    const currentOrder = this.projects.map(p => p.isFolder ? p.id : (p.id || ('file_' + p.fileName)));
     fetch('/api/layout', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ folders: foldersData, order: currentOrder })
+      body: JSON.stringify({ folders: foldersData, order: canonicalOrder })
     }).catch(err => console.error('Failed to sync layout to server', err));
   }
 
@@ -2980,18 +3058,7 @@ class App {
   }
 
   async _openProject(id) {
-    let project = this.projects.find((p) => p.id === id);
-    if (!project) {
-      for (const item of this.projects) {
-        if (item.isFolder && item.items) {
-          const found = item.items.find(sub => sub.id === id);
-          if (found) {
-            project = found;
-            break;
-          }
-        }
-      }
-    }
+    let project = this._findProject(id);
     if (!project) return;
 
     this.currentProject = project;
@@ -3029,41 +3096,59 @@ class App {
       if (progressBar) {
         progressBar.style.transition = 'none';
         progressBar.style.transform = 'scaleX(0)';
-        // Force reflow to guarantee the bar resets visually to 0
         void progressBar.offsetWidth;
       }
-      if (progressText) progressText.textContent = 'Downloading model...';
 
-      const response = await fetch(`/files/${encodeURIComponent(project.fileName)}`);
-      if (!response.ok) throw new Error('File not found on server');
+      let fileData = await this.storage.getFileData(project.id);
+      if (!fileData && project.fileName) {
+        const canonicalId = 'file_' + encodeURIComponent(project.fileName).replace(/%/g, '_');
+        fileData = await this.storage.getFileData(canonicalId);
+      }
 
-      const contentLength = response.headers.get('content-length');
-      const total = parseInt(contentLength, 10);
-      let loaded = 0;
+      if (!fileData) {
+        if (progressText) progressText.textContent = 'Downloading model...';
 
-      const reader = response.body.getReader();
-      const chunks = [];
+        let response = await fetch(`/files/${encodeURIComponent(project.fileName)}`);
+        if (!response.ok) {
+          response = await fetch(`/files/${encodeURIComponent(project.fileName).replace(/%2B/g, '+')}`);
+        }
+        if (!response.ok) {
+          response = await fetch(`/files/${project.fileName}`);
+        }
+        if (!response.ok) throw new Error(`File "${project.fileName}" not found on server`);
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        chunks.push(value);
-        loaded += value.length;
-        if (total) {
-          const downloadPercent = (loaded / total) * 100;
-          const globalPercent = downloadPercent * 0.10; // Map 0-100% to 0-10%
-          if (progressBar) {
-             progressBar.style.transition = 'transform 0.3s linear';
-             progressBar.style.transform = `scaleX(${globalPercent / 100})`;
+        const contentLength = response.headers.get('content-length');
+        const total = parseInt(contentLength, 10);
+        let loaded = 0;
+
+        const reader = response.body.getReader();
+        const chunks = [];
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(value);
+          loaded += value.length;
+          if (total) {
+            const downloadPercent = (loaded / total) * 100;
+            const globalPercent = downloadPercent * 0.10;
+            if (progressBar) {
+               progressBar.style.transition = 'transform 0.3s linear';
+               progressBar.style.transform = `scaleX(${globalPercent / 100})`;
+            }
+            if (progressText) progressText.textContent = `Downloading model... ${Math.round(downloadPercent)}%`;
           }
-          if (progressText) progressText.textContent = `Downloading model... ${Math.round(downloadPercent)}%`;
+        }
+
+        fileData = await new Blob(chunks).arrayBuffer();
+        if (fileData) {
+          await this.storage.saveProject(project, fileData);
         }
       }
 
       if (progressText) progressText.textContent = 'Processing 3D model...';
-      const fileData = await new Blob(chunks).arrayBuffer();
-      
-      if (fileData) {
+
+      if (fileData && fileData.byteLength > 0) {
         let color = project.profiles?.color;
         if (!color && project.settings && project.settings.filament_colour) {
           const fcStr = Array.isArray(project.settings.filament_colour) 
@@ -3085,10 +3170,12 @@ class App {
           });
         }
         await this.viewer.loadModel(fileData, color);
+      } else {
+        throw new Error('3D model data is empty');
       }
     } catch (err) {
       console.error('Error loading 3D model:', err);
-      Toast.show('Error loading 3D model', 'error');
+      Toast.show(`Failed to load "${project.fileName}": ${err.message || String(err)}`, 'error');
     } finally {
       document.getElementById('viewer-loading').classList.add('hidden');
     }
