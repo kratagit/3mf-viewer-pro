@@ -2449,6 +2449,24 @@ class App {
     if (window.location.hash.startsWith('#model=')) {
       history.replaceState('', document.title, window.location.pathname + window.location.search);
     }
+
+    if (this.currentView === 'trash') {
+      this.currentView = 'library';
+      const trashBtn = document.getElementById('trash-view-btn');
+      if (trashBtn) {
+        trashBtn.innerHTML = `
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="3 6 5 6 21 6"></polyline>
+            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+          </svg>
+          Trash
+        `;
+        trashBtn.classList.remove('btn-primary');
+        trashBtn.classList.add('btn-ghost');
+      }
+      this._renderGrid();
+      this._updateCounter();
+    }
   }
 
   async _downloadCurrent() {
