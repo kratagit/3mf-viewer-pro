@@ -1842,3 +1842,200 @@ body::before {
 .settings-btn:hover svg {
   transform: rotate(90deg);
 }
+
+/* ============================================
+   Border Glow — hover effect for library tiles
+   (React Bits "BorderGlow", ported to vanilla CSS/JS)
+   Driven by --edge-proximity / --cursor-angle,
+   set on pointermove in app.js (_initTileGlow).
+   Whole effect is gated on body.tile-glow, toggled
+   from Settings ("Glow effect on library tiles").
+   ============================================ */
+
+/* layers stay inert unless the effect is switched on */
+.cg-border,
+.cg-fill,
+.cg-edge {
+  display: none;
+}
+
+body.tile-glow #projects-grid > .project-card {
+  --edge-proximity: 0;
+  --cursor-angle: 45deg;
+  --edge-sensitivity: 12;
+  --color-sensitivity: calc(var(--edge-sensitivity) + 20);
+  --cone-spread: 30;
+  --glow-padding: 24px;
+  --fill-opacity: 0.5;
+  --glow-hsl: 143 90% 65%;
+  --glow-inner-radius: calc(var(--radius-lg) - 1px);
+
+  --gradient-one: radial-gradient(at 80% 55%, #00AE42 0px, transparent 50%);
+  --gradient-two: radial-gradient(at 69% 34%, #3DFF8F 0px, transparent 50%);
+  --gradient-three: radial-gradient(at 8% 6%, #00E0C0 0px, transparent 50%);
+  --gradient-four: radial-gradient(at 41% 38%, #00AE42 0px, transparent 50%);
+  --gradient-five: radial-gradient(at 86% 85%, #3DFF8F 0px, transparent 50%);
+  --gradient-six: radial-gradient(at 82% 18%, #00E0C0 0px, transparent 50%);
+  --gradient-seven: radial-gradient(at 51% 4%, #3DFF8F 0px, transparent 50%);
+  --gradient-base: linear-gradient(#00AE42 0 100%);
+
+  /* the outer glow has to escape the card box */
+  overflow: visible;
+  isolation: isolate;
+}
+
+/* keep the thumbnail corners rounded now that the card no longer clips */
+body.tile-glow #projects-grid > .project-card > .card-thumbnail {
+  border-radius: var(--glow-inner-radius) var(--glow-inner-radius) 0 0;
+}
+
+/* the flat accent bar would run past the rounded corners without clipping,
+   and the gradient border already lights up the top edge */
+body.tile-glow #projects-grid > .project-card::before {
+  display: none;
+}
+
+body.tile-glow #projects-grid > .project-card > .cg-border,
+body.tile-glow #projects-grid > .project-card > .cg-fill,
+body.tile-glow #projects-grid > .project-card > .cg-edge {
+  display: block;
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  transition: opacity 0.25s ease-out;
+  z-index: 2;
+}
+
+body.tile-glow #projects-grid > .project-card:not(:hover) > .cg-border,
+body.tile-glow #projects-grid > .project-card:not(:hover) > .cg-fill,
+body.tile-glow #projects-grid > .project-card:not(:hover) > .cg-edge {
+  opacity: 0;
+  transition: opacity 0.75s ease-in-out;
+}
+
+/* --- 1. mesh-gradient border, lit only around the cursor --- */
+body.tile-glow #projects-grid > .project-card > .cg-border {
+  opacity: calc((var(--edge-proximity) - var(--color-sensitivity)) / (100 - var(--color-sensitivity)));
+
+  -webkit-mask-image: conic-gradient(
+    from var(--cursor-angle) at center,
+    #000 calc(var(--cone-spread) * 1%),
+    transparent calc((var(--cone-spread) + 15) * 1%),
+    transparent calc((100 - var(--cone-spread) - 15) * 1%),
+    #000 calc((100 - var(--cone-spread)) * 1%)
+  );
+  mask-image: conic-gradient(
+    from var(--cursor-angle) at center,
+    #000 calc(var(--cone-spread) * 1%),
+    transparent calc((var(--cone-spread) + 15) * 1%),
+    transparent calc((100 - var(--cone-spread) - 15) * 1%),
+    #000 calc((100 - var(--cone-spread)) * 1%)
+  );
+}
+
+/* hollow 1px ring carrying the gradient */
+body.tile-glow #projects-grid > .project-card > .cg-border::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background:
+    var(--gradient-one),
+    var(--gradient-two),
+    var(--gradient-three),
+    var(--gradient-four),
+    var(--gradient-five),
+    var(--gradient-six),
+    var(--gradient-seven),
+    var(--gradient-base);
+
+  -webkit-mask-image: linear-gradient(#000 0 0), linear-gradient(#000 0 0);
+  -webkit-mask-clip: content-box, border-box;
+  -webkit-mask-composite: xor;
+  mask-image: linear-gradient(#000 0 0), linear-gradient(#000 0 0);
+  mask-clip: content-box, border-box;
+  mask-composite: exclude;
+}
+
+/* --- 2. soft colour wash bleeding in from the lit edge --- */
+body.tile-glow #projects-grid > .project-card > .cg-fill {
+  background:
+    var(--gradient-one),
+    var(--gradient-two),
+    var(--gradient-three),
+    var(--gradient-four),
+    var(--gradient-five),
+    var(--gradient-six),
+    var(--gradient-seven),
+    var(--gradient-base);
+
+  mask-image:
+    linear-gradient(to bottom, #000, #000),
+    radial-gradient(ellipse at 50% 50%, #000 40%, transparent 65%),
+    radial-gradient(ellipse at 66% 66%, #000 5%, transparent 40%),
+    radial-gradient(ellipse at 33% 33%, #000 5%, transparent 40%),
+    radial-gradient(ellipse at 66% 33%, #000 5%, transparent 40%),
+    radial-gradient(ellipse at 33% 66%, #000 5%, transparent 40%),
+    conic-gradient(from var(--cursor-angle) at center, transparent 5%, #000 15%, #000 85%, transparent 95%);
+  mask-composite: subtract, add, add, add, add, add;
+
+  opacity: calc(var(--fill-opacity) * (var(--edge-proximity) - var(--color-sensitivity)) / (100 - var(--color-sensitivity)));
+  mix-blend-mode: soft-light;
+}
+
+/* --- 3. outer glow halo --- */
+body.tile-glow #projects-grid > .project-card > .cg-edge {
+  inset: calc(var(--glow-padding) * -1);
+  z-index: 3;
+
+  -webkit-mask-image: conic-gradient(
+    from var(--cursor-angle) at center, #000 2.5%, transparent 10%, transparent 90%, #000 97.5%
+  );
+  mask-image: conic-gradient(
+    from var(--cursor-angle) at center, #000 2.5%, transparent 10%, transparent 90%, #000 97.5%
+  );
+
+  opacity: calc((var(--edge-proximity) - var(--edge-sensitivity)) / (100 - var(--edge-sensitivity)));
+  mix-blend-mode: plus-lighter;
+}
+
+body.tile-glow #projects-grid > .project-card > .cg-edge::before {
+  content: '';
+  position: absolute;
+  inset: var(--glow-padding);
+  border-radius: var(--radius-lg);
+  box-shadow:
+    inset 0 0 0 1px hsl(var(--glow-hsl) / 100%),
+    inset 0 0 1px 0 hsl(var(--glow-hsl) / 60%),
+    inset 0 0 3px 0 hsl(var(--glow-hsl) / 50%),
+    inset 0 0 6px 0 hsl(var(--glow-hsl) / 40%),
+    inset 0 0 15px 0 hsl(var(--glow-hsl) / 30%),
+    inset 0 0 25px 2px hsl(var(--glow-hsl) / 20%),
+    inset 0 0 50px 2px hsl(var(--glow-hsl) / 10%),
+    0 0 1px 0 hsl(var(--glow-hsl) / 60%),
+    0 0 3px 0 hsl(var(--glow-hsl) / 50%),
+    0 0 6px 0 hsl(var(--glow-hsl) / 40%),
+    0 0 15px 0 hsl(var(--glow-hsl) / 30%),
+    0 0 25px 2px hsl(var(--glow-hsl) / 20%),
+    0 0 50px 2px hsl(var(--glow-hsl) / 10%);
+}
+
+/* stay out of the way while cards are being dragged around */
+#projects-grid > .project-card.dragging > .cg-border,
+#projects-grid > .project-card.dragging > .cg-fill,
+#projects-grid > .project-card.dragging > .cg-edge,
+#projects-grid > .project-card.card-folder-hover > .cg-border,
+#projects-grid > .project-card.card-folder-hover > .cg-fill,
+#projects-grid > .project-card.card-folder-hover > .cg-edge {
+  opacity: 0 !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #projects-grid > .project-card > .cg-border,
+  #projects-grid > .project-card > .cg-fill,
+  #projects-grid > .project-card > .cg-edge {
+    transition: none !important;
+  }
+}

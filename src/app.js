@@ -1496,7 +1496,8 @@ class App {
     this.settings = {
       gridColumns: 'auto',
       folderGridColumns: 'auto',
-      autoRotate: true
+      autoRotate: true,
+      tileGlow: true
     };
   }
 
@@ -1718,6 +1719,8 @@ class App {
     if (storedFolderCols) this.settings.folderGridColumns = storedFolderCols;
     const storedRotate = localStorage.getItem('3mf_settings_autoRotate');
     if (storedRotate !== null) this.settings.autoRotate = storedRotate === 'true';
+    const storedTileGlow = localStorage.getItem('3mf_settings_tileGlow');
+    if (storedTileGlow !== null) this.settings.tileGlow = storedTileGlow === 'true';
     this._applySettings();
 
     try {
@@ -1743,6 +1746,8 @@ class App {
   }
 
   _applySettings() {
+    document.body.classList.toggle('tile-glow', this.settings.tileGlow !== false);
+
     const grid = document.getElementById('projects-grid');
     if (grid) {
       if (this.settings.gridColumns === 'auto') {
@@ -1782,6 +1787,8 @@ class App {
   }
 
   _bindEvents() {
+    this._initTileGlow();
+
     window.addEventListener('focus', () => {
       this._syncLayoutWithServer();
     });
@@ -1887,13 +1894,24 @@ class App {
         if (autoRotateInput) {
           autoRotateInput.checked = !!this.settings.autoRotate;
         }
-        
+
+        const tileGlowInput = document.getElementById('tile-glow-input');
+        if (tileGlowInput) {
+          tileGlowInput.checked = this.settings.tileGlow !== false;
+        }
+
         settingsModal.classList.remove('hidden');
       });
       closeSettings.addEventListener('click', () => settingsModal.classList.add('hidden'));
       saveSettings.addEventListener('click', async () => {
         this.settings.gridColumns = currentGridColsVal === 'auto' ? 'auto' : (parseInt(currentGridColsVal) || 3);
         this.settings.folderGridColumns = currentFolderColsVal === 'auto' ? 'auto' : (parseInt(currentFolderColsVal) || 3);
+
+        const tileGlowInput = document.getElementById('tile-glow-input');
+        if (tileGlowInput) {
+          this.settings.tileGlow = tileGlowInput.checked;
+          localStorage.setItem('3mf_settings_tileGlow', this.settings.tileGlow);
+        }
 
         localStorage.setItem('3mf_settings_gridColumns', this.settings.gridColumns);
         localStorage.setItem('3mf_settings_folderGridColumns', this.settings.folderGridColumns);
@@ -2425,8 +2443,68 @@ class App {
     }
 
     for (const item of sorted) {
-      grid.appendChild(this._createCard(item));
+      const card = this._createCard(item);
+      this._addGlowLayers(card);
+      grid.appendChild(card);
     }
+  }
+
+  /**
+   * Border-glow hover effect (React Bits "BorderGlow").
+   * Three stacked layers: mesh-gradient border, soft inner wash, outer halo.
+   * Styling lives in styles.css; only the geometry is computed here.
+   */
+  _addGlowLayers(card) {
+    if (!card || card.querySelector(':scope > .cg-edge')) return;
+    for (const cls of ['cg-border', 'cg-fill', 'cg-edge']) {
+      const layer = document.createElement('span');
+      layer.className = cls;
+      layer.setAttribute('aria-hidden', 'true');
+      card.appendChild(layer);
+    }
+  }
+
+  _initTileGlow() {
+    const grid = document.getElementById('projects-grid');
+    if (!grid || grid._glowBound) return;
+    grid._glowBound = true;
+
+    let frame = null;
+    let pending = null;
+
+    const apply = () => {
+      frame = null;
+      const { card, x, y } = pending;
+      const rect = card.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+
+      const cx = rect.width / 2;
+      const cy = rect.height / 2;
+      const dx = x - rect.left - cx;
+      const dy = y - rect.top - cy;
+
+      // 0 in the middle of the tile, 100 right at its edge
+      const kx = dx === 0 ? Infinity : cx / Math.abs(dx);
+      const ky = dy === 0 ? Infinity : cy / Math.abs(dy);
+      const proximity = Math.min(Math.max(1 / Math.min(kx, ky), 0), 1);
+
+      let angle = 0;
+      if (dx !== 0 || dy !== 0) {
+        angle = Math.atan2(dy, dx) * (180 / Math.PI) + 90;
+        if (angle < 0) angle += 360;
+      }
+
+      card.style.setProperty('--edge-proximity', (proximity * 100).toFixed(2));
+      card.style.setProperty('--cursor-angle', `${angle.toFixed(2)}deg`);
+    };
+
+    grid.addEventListener('pointermove', (e) => {
+      const card = e.target.closest ? e.target.closest('.project-card') : null;
+      if (!card || card.parentElement !== grid || this.isDraggingCard) return;
+
+      pending = { card, x: e.clientX, y: e.clientY };
+      if (!frame) frame = requestAnimationFrame(apply);
+    }, { passive: true });
   }
 
   _createCard(item, isInsideModal = false) {
