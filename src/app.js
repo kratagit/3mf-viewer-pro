@@ -796,8 +796,8 @@ class App {
     try {
       if (!this.viewer) {
         this.viewer = new ModelViewer($('viewer-canvas'));
-        // Stop turning once the user takes over the camera
-        this.viewer.controls.addEventListener('start', () => this._setAutoRotate(false));
+        // Stop turning once the user grabs the model. Zooming (wheel, middle button) keeps it turning.
+        $('viewer-canvas').addEventListener('pointerdown', (e) => { if (e.button !== 1) this._setAutoRotate(false); });
       }
       this._setAutoRotate(this.settings.autoRotate);
       const plates = await this.viewer.load(this._fileUrl(project), {
