@@ -1,7 +1,10 @@
 // Downloads, unpacks and parses a 3MF file off the main thread.
-// Import maps do not apply to workers, hence the full path.
-import { unzipSync } from '/vendor/three/examples/jsm/libs/fflate.module.js';
 import { parseThreeMF } from './threemf-parse.js';
+import { unzip } from './unzip.js';
+
+// Import maps do not apply to workers, hence the full path
+const FALLBACK_UNZIP = '/vendor/three/examples/jsm/libs/fflate.module.js';
+const isNeeded = (name) => /\.(model|rels)$|model_settings\.config$/i.test(name);
 
 const progress = (stage, value) => self.postMessage({ type: 'progress', stage, value });
 
@@ -24,11 +27,16 @@ async function download(url) {
   return data;
 }
 
-function unpack(archive) {
+async function unpack(archive) {
   try {
-    return unzipSync(archive, { filter: (file) => /\.(model|rels)$|model_settings\.config$/i.test(file.name) });
+    return await unzip(archive, isNeeded);
   } catch {
-    throw new Error('The file is damaged or is not a 3MF archive.');
+    const { unzipSync } = await import(FALLBACK_UNZIP);
+    try {
+      return unzipSync(archive, { filter: (file) => isNeeded(file.name) });
+    } catch {
+      throw new Error('The file is damaged or is not a 3MF archive.');
+    }
   }
 }
 
@@ -36,7 +44,7 @@ self.onmessage = async ({ data: { url, options } }) => {
   try {
     const archive = await download(url);
     progress('unpack', 0);
-    const files = unpack(archive);
+    const files = await unpack(archive);
     progress('parse', 0);
     const result = parseThreeMF((path) => files[path] || null, options);
     const buffers = result.meshes.flatMap((mesh) => [mesh.positions.buffer, mesh.indices.buffer]);
