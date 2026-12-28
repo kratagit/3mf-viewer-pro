@@ -12,6 +12,8 @@ const DEFAULT_COLOR = '#00AE42';
 const AUTO_ROTATE_SPEED = 2;
 const AUTO_ROTATE_RAMP_SECONDS = 3;
 
+const CONTROLS_IDLE = -1; // OrbitControls state when nothing is being dragged
+
 export class ModelViewer {
   constructor(canvas) {
     this.canvas = canvas;
@@ -39,6 +41,7 @@ export class ModelViewer {
     this.controls.maxDistance = 2000;
     // Frames are drawn only when something changes
     this.controls.addEventListener('change', () => this.invalidate());
+    canvas.addEventListener('wheel', (e) => this._zoomWhileDragging(e), { capture: true, passive: false });
 
     this.clock = new THREE.Clock();
     this._addLights();
@@ -204,6 +207,16 @@ export class ModelViewer {
   }
 
   // ── Controls ──
+
+  /** OrbitControls ignores the wheel while a mouse button is held, so the drag is set aside for that one event. */
+  _zoomWhileDragging(event) {
+    const { state } = this.controls;
+    if (state === CONTROLS_IDLE) return;
+    event.stopImmediatePropagation();
+    this.controls.state = CONTROLS_IDLE;
+    this.controls._onMouseWheel(event);
+    this.controls.state = state;
+  }
 
   showPlate(index) {
     this.activePlate = this.plates[index] || null;
