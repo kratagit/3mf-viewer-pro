@@ -4,8 +4,10 @@ A modern, high-performance 3D WebGL viewer and library manager for 3MF (3D Manuf
 
 ## Features
 
-- **Interactive 3D WebGL Viewer**: Render 3MF files in real-time with Three.js `OrbitControls`, camera reset, wireframe overlay, and auto-rotation.
-- **Filament Color Detection & Recoloring**: Automatically parses 3MF metadata (Bambu Studio / Slic3rPE filament colors) and provides an `iro.js` color picker with HEX/RGB sliders and filament presets.
+- **Interactive 3D WebGL Viewer**: Render 3MF files in real-time with Three.js `OrbitControls`, camera reset, wireframe overlay, and auto-rotation. Files are parsed in a background worker, so large models do not freeze the page.
+- **Bambu Lab A1 Build Plate**: Models are shown on a 256 × 256 mm A1 plate, placed as in the project. Projects made for other bed sizes are centered.
+- **Multi-Plate Projects**: Switch between the plates of a Bambu Studio project.
+- **Filament Color Detection & Recoloring**: Shows the filament colors of Bambu Studio projects, including per-part and painted colors, and provides an `iro.js` color picker with HEX/RGB sliders and filament presets.
 - **Drag & Drop Reordering**: Reorder model cards in your library with smooth FLIP animations and automatic layout persistence.
 - **Smart Trash System**: Soft-delete files with configurable retention days (e.g., 90 days), countdown badges, and background auto-cleanup.
 - **Deep Linking & Session Persistence**: URL hash routing (`#model=...`) restores your open model view on refresh (`F5`).
@@ -13,9 +15,9 @@ A modern, high-performance 3D WebGL viewer and library manager for 3MF (3D Manuf
 
 ## Tech Stack
 
-- **Frontend**: Vanilla JavaScript, HTML5, Modern CSS, Three.js, JSZip, iro.js.
-- **Backend**: Node.js, Express.js, Multer.
-- **Storage**: IndexedDB, localStorage, Node.js File System.
+- **Frontend**: Vanilla JavaScript, HTML5, Modern CSS, Three.js, iro.js.
+- **Backend**: Node.js, Express.js, Multer, yauzl.
+- **Storage**: Node.js File System, localStorage.
 - **Deployment**: Docker, Docker Compose, GitHub Actions.
 
 ## Installation & Usage

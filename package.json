@@ -5,7 +5,7 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test \"test/*.test.mjs\""
   },
   "repository": {
     "type": "git",
@@ -19,8 +19,12 @@
   },
   "homepage": "https://github.com/kratagit/3mf-viewer-pro#readme",
   "dependencies": {
+    "@jaames/iro": "^5.5.2",
+    "compression": "^1.8.2",
     "cors": "^2.8.6",
     "express": "^5.2.1",
-    "multer": "^2.2.0"
+    "multer": "^2.2.0",
+    "three": "^0.170.0",
+    "yauzl": "^3.4.0"
   }
 }

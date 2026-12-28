@@ -3,9 +3,6 @@
    Dark Mode + Glassmorphism + Gradient Accents
    ============================================ */
 
-/* --- Google Fonts --- */
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap');
-
 /* --- Design Tokens --- */
 :root {
   /* Backgrounds */
@@ -566,8 +563,6 @@ body::before {
   cursor: pointer;
   transition: all var(--transition-base);
   animation: cardFadeIn 0.4s ease backwards;
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
   user-select: none;
   -webkit-user-select: none;
   -moz-user-select: none;
@@ -1013,6 +1008,92 @@ body::before {
   border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
   z-index: 100;
+}
+
+/* Plate switcher for files with several plates */
+#plate-bar {
+  position: absolute;
+  top: 50%;
+  left: 20px;
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: calc(100% - 160px);
+  padding: 6px;
+  overflow: auto;
+  background: rgba(10, 10, 18, 0.7);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  z-index: 5;
+}
+
+.plate-btn {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 84px;
+  padding: 6px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.75rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color var(--transition-fast), background var(--transition-fast);
+}
+
+.plate-btn img {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: contain;
+}
+
+.plate-btn span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plate-btn:hover:not(:disabled) {
+  background: var(--bg-elevated);
+  border-color: var(--border-hover);
+}
+
+.plate-btn.active {
+  border-color: var(--accent-cyan);
+  color: var(--text-primary);
+}
+
+.plate-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+#viewer-message {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 24px;
+  background: var(--bg-base);
+  color: var(--text-secondary);
+  text-align: center;
+  z-index: 4;
+}
+
+#viewer-message img {
+  max-width: min(360px, 80%);
+  max-height: 50%;
+  object-fit: contain;
 }
 
 #viewer-loading {
@@ -1609,6 +1690,19 @@ body::before {
 
   #viewer-container {
     min-height: 40vh;
+  }
+
+  #plate-bar {
+    top: 64px;
+    left: 12px;
+    right: 12px;
+    transform: none;
+    flex-direction: row;
+    max-height: none;
+  }
+
+  .plate-btn {
+    width: 72px;
   }
 }
 
