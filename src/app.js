@@ -794,7 +794,11 @@ class App {
     $('plate-bar').classList.add('hidden');
 
     try {
-      this.viewer ??= new ModelViewer($('viewer-canvas'));
+      if (!this.viewer) {
+        this.viewer = new ModelViewer($('viewer-canvas'));
+        // Stop turning once the user takes over the camera
+        this.viewer.controls.addEventListener('start', () => this._setAutoRotate(false));
+      }
       this._setAutoRotate(this.settings.autoRotate);
       const plates = await this.viewer.load(this._fileUrl(project), {
         colors: project.meta?.colors ?? [],
